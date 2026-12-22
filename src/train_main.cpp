@@ -69,7 +69,7 @@ struct Args {
     std::string resume;
     std::string backend = "cpu";
     int torchThreads = 1;
-    int evalEvery = 0;  // greedy rule-agent eval disabled by default; use external strong eval
+    int evalEvery = 50;  // greedy rule-agent comparison; external Rapfi stays low-frequency
     int evalGames = 100;
     std::string evalCsv;
     std::string evalSaveDir;
@@ -81,6 +81,7 @@ struct Args {
     std::string externalCsv;
     std::string externalEngineDir = ".external/rapfi_dist";
     std::string externalEngineExe = "pbrain-rapfi";
+    std::string metricsCsv;
 };
 
 const char* argValue(int argc, char** argv, const char* key, const char* def) {
@@ -154,6 +155,7 @@ void parseArgs(int argc, char** argv, Args& a) {
         argValue(argc, argv, "--external-engine-dir", a.externalEngineDir.c_str());
     a.externalEngineExe =
         argValue(argc, argv, "--external-engine-exe", a.externalEngineExe.c_str());
+    a.metricsCsv = argValue(argc, argv, "--metrics-csv", "");
 }
 
 std::shared_ptr<algo::HistoricalActorSnapshot> makeActorSnapshot(torch_nn::Actor& src,
@@ -241,6 +243,7 @@ int main(int argc, char** argv) {
         if (args.evalCsv.empty()) args.evalCsv = args.out + "/eval_vs_greedy.csv";
         if (args.evalSaveDir.empty()) args.evalSaveDir = args.out + "/eval_snapshots";
     }
+    if (args.metricsCsv.empty()) args.metricsCsv = args.out + "/train_metrics.csv";
     if (args.externalEvalEvery > 0) {
         if (args.externalCsv.empty()) args.externalCsv = args.out + "/eval_vs_rapfi.csv";
         const auto enginePath =
@@ -443,6 +446,17 @@ int main(int argc, char** argv) {
     };
 
     std::filesystem::create_directories(args.out);
+    {
+        std::error_code ec;
+        const bool fresh = !std::filesystem::exists(args.metricsCsv) ||
+                           std::filesystem::file_size(args.metricsCsv, ec) == 0;
+        std::ofstream mf(args.metricsCsv, std::ios::app);
+        if (mf.is_open() && fresh) {
+            mf << "update,wall_secs,learn_secs,games,train_samples,avg_plies,pure_games,"
+                  "hist_games,rule_games,search_games,lr,entropy,vloss,approx_kl,clip_frac,"
+                  "pg_loss,black_wins,white_wins,draws\n";
+        }
+    }
     saveAll(args.out, 0);
 
     std::thread evalThread;
@@ -515,6 +529,17 @@ int main(int argc, char** argv) {
             rs.historicalGames, rs.ruleGames, rs.searchGames, args.lr, ps.entropy, ps.vLoss,
             ps.kl, ps.clipFraction, ps.pgLoss, actualSamples);
         std::fflush(stdout);
+        {
+            std::ofstream mf(args.metricsCsv, std::ios::app);
+            if (mf.is_open()) {
+                mf << upd << "," << wallSecs << "," << learnSecs << "," << rs.games << ","
+                   << actualSamples << "," << rs.avgPlies << "," << rs.pureSelfPlayGames << ","
+                   << rs.historicalGames << "," << rs.ruleGames << "," << rs.searchGames << ","
+                   << args.lr << "," << ps.entropy << "," << ps.vLoss << "," << ps.kl << ","
+                   << ps.clipFraction << "," << ps.pgLoss << "," << rs.blackWins << ","
+                   << rs.whiteWins << "," << rs.draws << "\n";
+            }
+        }
 
         if (args.poolEvery > 0 && upd % args.poolEvery == 0) {
             pushHistPool(cpuActor, upd);

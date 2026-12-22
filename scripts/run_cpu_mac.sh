@@ -39,6 +39,7 @@ nice -n 10 ./build/alphagomoku_train \
     --pool-size 16 --archive-size 16 --pool-every 20 \
     --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
     --out "$OUT_DIR" $RESUME_FLAG \
+    --eval-every 50 --eval-games 100 \
     $EXT_EVAL_FLAG \
     --snapshot-every 50 --seed 1 "$@" >> "$LOG" 2>&1 &
 TPID=$!

@@ -20,10 +20,11 @@ A pure C++20 + LibTorch 15×15 freestyle Gomoku AI. **Its training algorithm mat
   Frozen/rule/search seats produce no training samples; current-network seats record transitions, and GAE chains within `(game, seat)` trajectories. Every `--pool-every` updates the current Actor is snapshotted into the recent ring (`--pool-size`) and a geometrically spaced archive (`--archive-size`, powers of two / every 100 updates). The pool is saved/restored with checkpoints (`hist_pool/`).
 - **Perfect-information oracle reward** (Gomoku analogue of PerfectDou's minimum-steps oracle): for each seat `dist = minimum empty cells in any unblocked 5-cell window`, `adv(seat) = dist(seat) - dist(opponent)`; after each move the acting seat receives `(lastAdv - curAdv) × --oracle-coef` (default 0.2), plus terminal `+1/-1/0`.
 - **GAE / PPO** (`src/algo/ppo.*`, `src/torch_nn/tensor_bridge.*`): `gamma=1.0`, `lambda=0.95`; GAE chained per `gameId` (unique per game/seat); global advantage normalization; PPO clipped surrogate + entropy, critic `0.5 * vfCoef * (v-ret)^2` (`vfCoef=0.5`).
-- **Periodic evaluation**: greedy evaluation is **disabled by default** during training; evaluation uses only the strong external model at low frequency:
-  - every `--external-eval-every` updates (local recipe 250, low frequency) the current Actor (greedy argmax) plays `--external-eval-games` (30) games vs the strong external **Rapfi** engine (NNUE via Piskvork-protocol subprocess, 300ms/move by default), appending `eval_vs_rapfi.csv`;
-  - `--eval-every` (default 0, off) is kept only as an optional quick internal greedy sanity check, not used in the main run;
-  - `scripts/auto_plot.sh` watches these CSVs and refreshes `eval_curves.png`.
+- **Periodic evaluation & curves**:
+  - training-progress comparison: every `--eval-every` updates (local recipe 50) the current Actor plays `--eval-games` (100) color-swapped games vs the **greedy rule agent** (greedy argmax, no search, async), appending `eval_vs_greedy.csv` and saving `eval_snapshots/u<N>/actor.pt`;
+  - strong external baseline: every `--external-eval-every` updates (local recipe 250, low frequency) the current Actor plays `--external-eval-games` (30) games vs the strong external **Rapfi** engine (NNUE via Piskvork-protocol subprocess, 300ms/move by default), appending `eval_vs_rapfi.csv`;
+  - training metrics: per-update rows appended to `train_metrics.csv` (losses, entropy, KL, clip fraction, avg plies, opponent mix, etc.);
+  - `scripts/auto_plot.sh` watches these CSVs and refreshes `eval_curves.png` (greedy + Rapfi) and `train_curves.png` (PPO training curves).
 - **Checkpoints** (aligned with the sibling): `actor.pt`, `critic.pt`, `opt.pt`, `meta.txt`, `hist_pool/`; `--resume <dir>` restores models/optimizer/historical pool and continues at `meta.update + 1`. Training never auto-stops; it runs until `--updates` (final absolute update index, default 100000) or manual termination.
 - **Tests & CI**: 30 gtest cases covering board/features/MCTS/legacy components/PPO models/learner/GAE/rollout league/Actor evaluation; GitHub Actions builds/tests on Linux/macOS/Windows and runs a PPO train/eval/resume smoke test.
 
@@ -57,6 +58,7 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
     --pool-size 16 --archive-size 16 --pool-every 20 \
     --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
     --out ckpt_ppo64 \
+    --eval-every 50 --eval-games 100 \
     --external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 \
     --external-engine-dir .external/rapfi_dist --external-engine-exe pbrain-rapfi \
     --snapshot-every 50 --seed 1
@@ -89,7 +91,7 @@ On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recip
 | lr | Constant (default `3e-4`; long local recipe `1.1e-4`); no cosine schedule or oracle curriculum switches |
 | Historical pool | Recent ring + geometric archive; snapshot every `--pool-every` updates; 70%/30% sampling; default league probabilities `20%` historical / `15%` rule / `0%` search |
 | Oracle dense reward | Perfect-information distance-to-five difference advantage reward with constant `0.2` coefficient |
-| Evaluation | Internal greedy evaluation is off by default during training; only low-frequency evaluation vs external strong Rapfi (Actor greedy argmax, no search), appending CSV and refreshing curves (`--eval-every` is an optional internal sanity check only) |
+| Evaluation | Periodic comparison vs rule agent (greedy argmax, no search) + low-frequency external Rapfi eval; also logs per-update training metrics and auto-refreshes training/eval curves |
 | Checkpoints | `actor.pt` / `critic.pt` / `opt.pt` / `meta.txt` / `hist_pool/`; resume restores optimizer and pool |
 | Only differences | Model (15×15 residual CNN Actor/Critic) and game (Gomoku rules/features/distance-to-five oracle); local CPU uses `--games 32` instead of 256 because the 64×4 CNN is much heavier (algorithm/hyperparameters unchanged) |
 
@@ -112,8 +114,9 @@ On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recip
 | `--search-opp-sims` | 60 | MCTS simulations per move for optional search opponent |
 | `--seed` / `--out` / `--resume` | 1 / ckpt_long / empty | Seed, output directory, resume directory |
 | `--snapshot-every` | 50 | Full checkpoint cadence |
-| `--eval-every` / `--eval-games` | 0 / 100 | Optional internal greedy sanity check cadence/games (off by default; main eval is external Rapfi; `--eval-sync` for synchronous) |
+| `--eval-every` / `--eval-games` | 50 / 100 | Greedy rule-agent comparison cadence/games (`--eval-sync` for synchronous, 0 = off) |
 | `--eval-csv` / `--eval-save-dir` / `--eval-max-snapshots` | auto | Eval CSV, snapshot directory, snapshot retention (0 = keep all) |
+| `--metrics-csv` | `<out>/train_metrics.csv` | Per-update training metrics log |
 | `--external-eval-every` / `--external-eval-games` / `--external-eval-turn-ms` | 500 / 30 / 300 | Low-frequency Rapfi eval settings (0 = off) |
 | `--external-engine-dir` / `--external-engine-exe` | `.external/rapfi_dist` / `pbrain-rapfi` | Rapfi directory / executable |
 | `--backend` | cpu | `cpu` / `cuda` / `mps` (Apple Silicon only) |
@@ -130,16 +133,18 @@ On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recip
 2. **GAE / PPO update**: merge both seat streams → GAE per `(game,seat)` → advantage normalization → `--epochs` random-minibatch PPO (Actor surrogate + entropy; Critic MSE; KL early stop).
 3. **Weight sync**: copy learner Actor/Critic parameters and BatchNorm buffers to CPU rollout copies.
 4. **Historical pool**: every `--pool-every` updates snapshot the current Actor into recent/archive.
-5. **Checkpoint & eval**: full checkpoint every `--snapshot-every` updates; low-frequency external Rapfi evaluation (no greedy evaluation by default).
+5. **Checkpoint & eval**: full checkpoint every `--snapshot-every` updates; per-update `train_metrics.csv`; periodic greedy rule-agent and low-frequency Rapfi evaluation append CSVs and refresh eval/training curves.
 
 ## Outputs
 
 - `<out>/actor.pt`, `<out>/critic.pt`, `<out>/opt.pt` — PPO Actor/Critic/optimizer checkpoints
 - `<out>/meta.txt` — `update / seed / lr / ent / oracle_reward / oracle_coef / channels / blocks / value_hidden`
 - `<out>/hist_pool/` — `pool_meta.txt` + `recent_*_actor.pt` / `archive_*_actor.pt`
-- `<out>/eval_vs_rapfi.csv` — external strong-model evaluation log (`update,minutes,timestamp,label,games,wins,draws,losses,score,avg_plies`)
-- `<out>/eval_vs_greedy.csv` / `<out>/eval_snapshots/u<N>/actor.pt` — only produced when the optional `--eval-every` check is explicitly enabled
-- `<out>/eval_curves.png` — rendered by `tools/plot_eval.py` / `scripts/auto_plot.sh`
+- `<out>/train_metrics.csv` — per-update training metrics (`update,wall_secs,learn_secs,games,train_samples,avg_plies,pure_games,hist_games,rule_games,search_games,lr,entropy,vloss,approx_kl,clip_frac,pg_loss,black_wins,white_wins,draws`)
+- `<out>/eval_vs_greedy.csv`, `<out>/eval_vs_rapfi.csv` — greedy comparison and external Rapfi evaluation logs (`update,minutes,timestamp,label,games,wins,draws,losses,score,avg_plies`)
+- `<out>/eval_snapshots/u<N>/actor.pt` — greedy evaluation snapshots
+- `<out>/eval_curves.png` — evaluation curves (greedy + Rapfi) rendered by `tools/plot_eval.py` / `scripts/auto_plot.sh`
+- `<out>/train_curves.png` — training curves (loss / entropy / KL / clip / avg plies / opponent mix) rendered by `tools/plot_train.py`
 
 ## Layout
 

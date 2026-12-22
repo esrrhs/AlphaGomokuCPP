@@ -24,7 +24,7 @@ mkdir -p "$OUT_DIR/logs"
 
 log() { echo "[$(date '+%F %T')] $*" >> "$OUT_DIR/logs/auto_plot.log"; }
 
-render() {
+render_eval() {
     local csvs=() labels=()
     local name f
     for name in random blocker greedy rapfi; do
@@ -39,17 +39,42 @@ render() {
     fi
     if python3 "$ROOT_DIR/tools/plot_eval.py" --csv "${csvs[@]}" --labels "${labels[@]}" \
         --out "$OUT_DIR/eval_curves.png" >> "$OUT_DIR/logs/auto_plot.log" 2>&1; then
-        log "rendered $OUT_DIR/eval_curves.png (rows=$(total_rows))"
+        log "rendered $OUT_DIR/eval_curves.png (eval_rows=$(eval_rows))"
     else
         log "plot_eval failed"
     fi
 }
 
-total_rows() {
+render_train() {
+    local f="$OUT_DIR/train_metrics.csv"
+    [ -s "$f" ] || return
+    if python3 "$ROOT_DIR/tools/plot_train.py" --csv "$f" \
+        --out "$OUT_DIR/train_curves.png" >> "$OUT_DIR/logs/auto_plot.log" 2>&1; then
+        log "rendered $OUT_DIR/train_curves.png (train_rows=$(wc -l < "$f" | tr -d ' '))"
+    else
+        log "plot_train failed"
+    fi
+}
+
+render() {
+    render_eval
+    render_train
+}
+
+eval_rows() {
     local n=0 f
     for f in "$OUT_DIR"/eval_vs_*.csv; do
         [ -f "$f" ] && n=$((n + $(wc -l < "$f" | tr -d ' ')))
     done
+    echo "$n"
+}
+
+total_rows() {
+    local n
+    n="$(eval_rows)"
+    if [ -f "$OUT_DIR/train_metrics.csv" ]; then
+        n=$((n + $(wc -l < "$OUT_DIR/train_metrics.csv" | tr -d ' ')))
+    fi
     echo "$n"
 }
 

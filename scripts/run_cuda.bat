@@ -16,6 +16,7 @@ start "" /B build\alphagomoku_train.exe ^
     --pool-size 16 --archive-size 16 --pool-every 20 ^
     --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 ^
     --out ckpt_ppo %RESUME_FLAG% ^
+    --eval-every 50 --eval-games 100 ^
     --external-eval-every 0 ^
     --snapshot-every 50 --seed 1 %*
 endlocal
