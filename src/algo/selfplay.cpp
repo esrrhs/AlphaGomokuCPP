@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace algo {
 
@@ -15,6 +16,11 @@ std::vector<gomoku::Sample> SelfPlayRunner::generate(Evaluator& evaluator,
         std::vector<gomoku::Cell> players;
     };
 
+    struct GamePlan {
+        gomoku::Cell oppColor = gomoku::kEmpty;  // kEmpty = pure self-play
+        std::shared_ptr<Evaluator> oppEvaluator;
+    };
+
     const int G = std::max(1, cfg_.games);
     const int maxPlies = std::max(1, cfg_.maxPlies);
     std::vector<gomoku::Board> boards(G);
@@ -23,13 +29,39 @@ std::vector<gomoku::Sample> SelfPlayRunner::generate(Evaluator& evaluator,
     for (int g = 0; g < G; ++g) trees.emplace_back(cfg_.mcts);
     std::vector<PendingGame> pending(G);
 
+    std::vector<GamePlan> plans(G);
+    SelfPlayStats localStats;
+    localStats.games = G;
+
+    const bool hasPool =
+        cfg_.historicalProb > 0.0f && cfg_.historicalPool && !cfg_.historicalPool->empty();
+    if (hasPool) {
+        const HistoricalPool& pool = *cfg_.historicalPool;
+        const bool hasRecent = !pool.recent.empty();
+        const bool hasArchive = !pool.archive.empty();
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        for (int g = 0; g < G; ++g) {
+            if (unit(rng) >= static_cast<double>(cfg_.historicalProb)) continue;
+            const auto* list = &pool.recent;
+            if (hasRecent && hasArchive) {
+                if (unit(rng) < 0.3) list = &pool.archive;
+            } else if (hasArchive) {
+                list = &pool.archive;
+            }
+            if (list->empty()) continue;
+            const PoolSnapshot& snap = (*list)[rng() % list->size()];
+            if (!snap.evaluator) continue;
+            plans[g].oppEvaluator = snap.evaluator;
+            plans[g].oppColor = (rng() & 1) ? gomoku::kBlack : gomoku::kWhite;
+            ++localStats.leagueGames;
+        }
+    }
+
     std::vector<int> active;
     active.reserve(G);
     for (int g = 0; g < G; ++g) active.push_back(g);
 
     std::vector<gomoku::Sample> allSamples;
-    SelfPlayStats localStats;
-    localStats.games = G;
     int totalPlies = 0;
 
     while (!active.empty()) {
@@ -37,32 +69,45 @@ std::vector<gomoku::Sample> SelfPlayRunner::generate(Evaluator& evaluator,
         for (int g : active) trees[g].reset(boards[g], &rng);
 
         std::vector<SearchLeaf> leaves(active.size());
-        std::vector<gomoku::Board> toEval;
-        std::vector<PolicyArray> policies;
-        std::vector<float> values;
 
         for (int sim = 0; sim < cfg_.mcts.simulations; ++sim) {
-            toEval.clear();
-            for (size_t k = 0; k < active.size(); ++k) {
-                leaves[k] = trees[active[k]].selectLeaf();
-                if (leaves[k].needsEval) {
-                    toEval.push_back(leaves[k].state);
-                }
-            }
-            policies.clear();
-            values.clear();
-            if (!toEval.empty()) {
-                evaluator.evaluate(toEval, policies, values);
-            }
-            size_t e = 0;
+            // Group leaf positions by which network needs to evaluate them.
+            std::vector<std::pair<Evaluator*, std::vector<int>>> groups;
+            groups.reserve(2);
             for (size_t k = 0; k < active.size(); ++k) {
                 const int g = active[k];
-                if (leaves[k].needsEval) {
-                    trees[g].applyEvaluation(leaves[k], policies[e], values[e]);
-                    ++e;
+                leaves[k] = trees[g].selectLeaf();
+                if (!leaves[k].needsEval) continue;
+                Evaluator* ev = &evaluator;
+                if (plans[g].oppEvaluator && boards[g].toMove() == plans[g].oppColor) {
+                    ev = plans[g].oppEvaluator.get();
+                }
+                auto it = std::find_if(groups.begin(), groups.end(),
+                                       [&](const auto& kv) { return kv.first == ev; });
+                if (it == groups.end()) {
+                    groups.push_back({ev, {static_cast<int>(k)}});
                 } else {
-                    PolicyArray dummy{};
-                    trees[g].applyEvaluation(leaves[k], dummy, 0.0f);
+                    it->second.push_back(static_cast<int>(k));
+                }
+            }
+
+            for (const auto& group : groups) {
+                std::vector<gomoku::Board> toEval;
+                toEval.reserve(group.second.size());
+                for (int k : group.second) toEval.push_back(leaves[k].state);
+                std::vector<PolicyArray> policies;
+                std::vector<float> values;
+                group.first->evaluate(toEval, policies, values);
+                for (size_t j = 0; j < group.second.size(); ++j) {
+                    const int k = group.second[j];
+                    trees[active[k]].applyEvaluation(leaves[k], policies[j], values[j]);
+                }
+            }
+
+            PolicyArray dummy{};
+            for (size_t k = 0; k < active.size(); ++k) {
+                if (!leaves[k].needsEval) {
+                    trees[active[k]].applyEvaluation(leaves[k], dummy, 0.0f);
                 }
             }
         }
@@ -72,24 +117,35 @@ std::vector<gomoku::Sample> SelfPlayRunner::generate(Evaluator& evaluator,
         nextActive.reserve(active.size());
         for (int g : active) {
             gomoku::Board& board = boards[g];
-            const float temp = board.moveCount() < cfg_.tempMoves ? cfg_.tempFirst : cfg_.tempAfter;
+            const bool oppTurn =
+                plans[g].oppEvaluator && board.toMove() == plans[g].oppColor;
 
             PolicyArray target = trees[g].rootPolicy(1.0f);
-            double targetSum = 0.0;
-            for (float p : target) targetSum += p;
-            if (targetSum <= 0.0) {
-                // Degenerate budget (e.g. simulations == 1): uniform target.
-                std::vector<int> legal;
-                board.legalMoves(legal);
-                if (!legal.empty()) {
-                    const float uni = 1.0f / static_cast<float>(legal.size());
-                    for (int m : legal) target[m] = uni;
+            if (!oppTurn) {
+                double targetSum = 0.0;
+                for (float p : target) targetSum += p;
+                if (targetSum <= 0.0) {
+                    // Degenerate budget (e.g. simulations == 1): uniform target.
+                    std::vector<int> legal;
+                    board.legalMoves(legal);
+                    if (!legal.empty()) {
+                        const float uni = 1.0f / static_cast<float>(legal.size());
+                        for (int m : legal) target[m] = uni;
+                    }
                 }
             }
 
+            // Training seats use the usual temperature schedule; frozen league
+            // opponents play greedily so their moves are stable and strong.
+            const float temp = oppTurn
+                                   ? 0.0f
+                                   : (board.moveCount() < cfg_.tempMoves ? cfg_.tempFirst
+                                                                         : cfg_.tempAfter);
             const int move = trees[g].sampleMove(temp, rng);
-            pending[g].samples.push_back(gomoku::makeSample(board, target, 0.0f));
-            pending[g].players.push_back(board.toMove());
+            if (!oppTurn) {
+                pending[g].samples.push_back(gomoku::makeSample(board, target, 0.0f));
+                pending[g].players.push_back(board.toMove());
+            }
             if (move >= 0) board.play(move);
 
             const bool cutoff = board.moveCount() >= maxPlies;

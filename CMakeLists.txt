@@ -27,6 +27,7 @@ add_library(alphagomoku STATIC
   src/algo/mcts.cpp
   src/algo/selfplay.cpp
   src/algo/arena.cpp
+  src/algo/external_engine.cpp
   src/algo/replay.cpp
   src/torch_nn/model.cpp
   src/torch_nn/checkpoint.cpp

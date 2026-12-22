@@ -272,6 +272,35 @@ TEST(MCTSTest, SelfPlayRunnerBatchAndTargets) {
     }
 }
 
+TEST(MCTSTest, SelfPlayLeagueUsesHistoricalPool) {
+    auto hist = std::make_shared<UniformEvaluator>();
+    algo::HistoricalPool pool;
+    pool.recent.push_back(algo::PoolSnapshot{1, hist});
+
+    algo::SelfPlayConfig cfg;
+    cfg.games = 4;
+    cfg.mcts.simulations = 4;
+    cfg.tempMoves = 0;
+    cfg.maxPlies = 6;
+    cfg.historicalProb = 1.0f;
+    cfg.historicalPool = &pool;
+
+    UniformEvaluator current;
+    algo::SelfPlayRunner runner(cfg);
+    std::mt19937_64 rng(17);
+    algo::SelfPlayStats stats;
+    const auto samples = runner.generate(current, rng, &stats);
+
+    EXPECT_EQ(stats.games, 4);
+    EXPECT_EQ(stats.leagueGames, 4);
+    EXPECT_EQ(samples.size(), static_cast<size_t>(stats.positions));
+    EXPECT_GT(stats.positions, 0);
+    // Only the current network's seat produces training samples, so league
+    // games yield strictly fewer positions than recording both seats would.
+    EXPECT_LT(stats.positions, stats.games * cfg.maxPlies);
+    EXPECT_GT(hist->maxBatch, 0);
+}
+
 TEST(MCTSTest, ArenaColorSwappedMatches) {
     // Uniform-prior MCTS (neural stand-in) against the greedy heuristic and
     // against random: both games complete and results are consistent.

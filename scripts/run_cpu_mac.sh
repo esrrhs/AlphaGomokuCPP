@@ -30,6 +30,7 @@ nohup nice -n 10 ./build/alphagomoku_train \
     --out ckpt_gomoku $RESUME_FLAG \
     --eval-every 10 --eval-games 10 --eval-sims 16 \
     --eval-opponents random,blocker,greedy \
+    --pool-size 16 --archive-size 16 --pool-every 20 --historical-prob 0.20 \
     --snapshot-every 20 "$@" > "$LOG" 2>&1 &
 echo $! > ckpt_gomoku/train.pid
 echo "[started] pid=$(cat ckpt_gomoku/train.pid) log=$LOG"

@@ -27,7 +27,7 @@ log() { echo "[$(date '+%F %T')] $*" >> "$OUT_DIR/logs/auto_plot.log"; }
 render() {
     local csvs=() labels=()
     local name f
-    for name in random blocker greedy; do
+    for name in random blocker greedy rapfi; do
         f="$OUT_DIR/eval_vs_${name}.csv"
         if [ -s "$f" ]; then
             csvs+=("$f")

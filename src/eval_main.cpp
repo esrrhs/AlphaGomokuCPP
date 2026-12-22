@@ -15,6 +15,7 @@
 #include <string>
 
 #include "algo/arena.h"
+#include "algo/external_engine.h"
 #include "torch_nn/batch_eval.h"
 #include "torch_nn/checkpoint.h"
 #include "torch_nn/model.h"
@@ -23,8 +24,11 @@ namespace {
 
 struct Args {
     std::string ckpt;
-    std::string opponent = "greedy";  // random | blocker | greedy | ckpt
+    std::string opponent = "greedy";  // random | blocker | greedy | ckpt | rapfi
     std::string oppCkpt;
+    std::string engineDir = ".external/rapfi_dist";
+    std::string engineExe = "pbrain-rapfi";
+    int turnMs = 300;
     int games = 20;
     int sims = 200;
     int oppSims = 0;  // 0 = same as --sims
@@ -55,6 +59,9 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.ckpt = argStr("--ckpt", a.ckpt);
     a.opponent = argStr("--opponent", a.opponent);
     a.oppCkpt = argStr("--opp-ckpt", a.oppCkpt);
+    a.engineDir = argStr("--engine-dir", a.engineDir);
+    a.engineExe = argStr("--engine-exe", a.engineExe);
+    a.turnMs = argInt("--turn-ms", a.turnMs);
     a.games = argInt("--games", a.games);
     a.sims = argInt("--sims", a.sims);
     a.oppSims = argInt("--opp-sims", a.oppSims);
@@ -87,7 +94,7 @@ int main(int argc, char** argv) {
     parseArgs(argc, argv, a);
     if (a.ckpt.empty()) {
         std::cerr << "usage: alphagomoku_eval --ckpt <dir> "
-                     "[--opponent random|blocker|greedy|ckpt] [--games N] [--sims N]"
+                     "[--opponent random|blocker|greedy|ckpt|rapfi] [--games N] [--sims N]"
                   << std::endl;
         return 1;
     }
@@ -103,7 +110,45 @@ int main(int argc, char** argv) {
         algo::OpponentKind kind = algo::OpponentKind::Greedy;
         torch_nn::GomokuNet oppNet{nullptr};
         std::unique_ptr<torch_nn::NeuralEvaluator> oppEval;
-        if (a.opponent == "random") {
+        if (a.opponent == "rapfi" || a.opponent == "external") {
+            algo::ExternalMatchConfig ecfg;
+            ecfg.engineDir = a.engineDir;
+            ecfg.engineExe = a.engineExe;
+            ecfg.turnMs = a.turnMs;
+            ecfg.maxPlies = a.maxPlies;
+            ecfg.neuralMcts.simulations = a.sims;
+            ecfg.neuralMcts.cPuct = a.cPuct;
+            ecfg.neuralMcts.addRootNoise = false;
+            std::mt19937_64 erng(a.seed);
+            const auto res = algo::playAgainstExternal(neural, a.games, ecfg, erng);
+            std::cout << "AlphaGomokuCPP eval: ckpt=" << a.ckpt << " vs " << a.opponent
+                      << " sims=" << a.sims << " games=" << res.games << " W/D/L=" << res.wins
+                      << "/" << res.draws << "/" << res.losses << " score=" << std::fixed
+                      << std::setprecision(4) << res.score << " avg_plies=" << std::setprecision(1)
+                      << res.avgPlies << std::endl;
+            if (!a.csvPath.empty()) {
+                const std::filesystem::path p(a.csvPath);
+                if (p.has_parent_path()) {
+                    std::error_code ec;
+                    std::filesystem::create_directories(p.parent_path(), ec);
+                }
+                const bool hasHeader =
+                    std::filesystem::exists(a.csvPath) &&
+                    std::filesystem::file_size(a.csvPath) > 0;
+                std::ofstream f(a.csvPath, std::ios::app);
+                if (!f) {
+                    std::cerr << "cannot append to " << a.csvPath << std::endl;
+                    return 1;
+                }
+                if (!hasHeader) {
+                    f << "update,games,wins,draws,losses,score,avg_plies\n";
+                }
+                f << a.update << "," << res.games << "," << res.wins << "," << res.draws << ","
+                  << res.losses << "," << std::fixed << std::setprecision(4) << res.score << ","
+                  << std::setprecision(1) << res.avgPlies << "\n";
+            }
+            return 0;
+        } else if (a.opponent == "random") {
             kind = algo::OpponentKind::Random;
         } else if (a.opponent == "blocker") {
             kind = algo::OpponentKind::Blocker;

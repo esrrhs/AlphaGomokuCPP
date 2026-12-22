@@ -1,11 +1,16 @@
 // AlphaGomokuCPP — 15x15 Gomoku AlphaZero-style self-play training entry.
 //
 // Loop per update:
-//   1. Batched self-play games with the current network (MCTS visit targets)
+//   1. Batched self-play / league games with the current network (MCTS visit
+//      targets). A fraction of games faces frozen snapshots from a
+//      hierarchical historical pool (recent ring + geometric archive) to
+//      avoid cycling/collapse against a single evolving opponent.
 //   2. Push positions into the replay buffer and run gradient steps on
 //      policy cross-entropy + value MSE (with random D4 symmetry augmentation)
-//   3. Periodic arena evaluation vs a built-in baseline (greedy / random)
-//   4. Save model.pt + meta.txt (and optional timestamped snapshots)
+//   3. Periodic arena evaluation vs built-in baselines and an external strong
+//      engine (low frequency)
+//   4. Save model.pt + meta.txt + historical pool snapshots (optional
+//      timestamped snapshots too)
 //
 // Example:
 //   alphagomoku_train --updates 200 --games 64 --sims 128 --out ckpt_gomoku
@@ -19,12 +24,15 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "algo/arena.h"
+#include "algo/external_engine.h"
 #include "algo/replay.h"
 #include "algo/selfplay.h"
 #include "torch_nn/batch_eval.h"
@@ -63,9 +71,17 @@ struct Args {
     int evalGames = 10;
     int evalSims = 32;
     std::string evalOpponents = "random,blocker,greedy";
-    float stopGreedyScore = 0.0f;  // >0: stop once eval score vs greedy reaches this
-    int stopGreedyConfirm = 1;     // consecutive greedy evals needed to stop
     int snapshotEvery = 0;
+    int poolSize = 16;          // recent rolling historical snapshots kept
+    int archiveSize = 16;       // geometric long-term archive size
+    int poolEvery = 20;         // add a snapshot every N updates
+    float historicalProb = 0.2f;  // probability a self-play game faces the pool
+    int externalEvalEvery = 0;  // 0 = disabled; e.g. 100 = every 100 updates
+    int externalEvalGames = 10;
+    int externalEvalSims = 96;
+    int externalEvalTurnMs = 300;
+    std::string externalEngineDir = ".external/rapfi_dist";
+    std::string externalEngineExe = "pbrain-rapfi";
     bool augment = true;
 };
 
@@ -119,9 +135,17 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.evalGames = argInt("--eval-games", a.evalGames);
     a.evalSims = argInt("--eval-sims", a.evalSims);
     a.evalOpponents = argStr("--eval-opponents", a.evalOpponents);
-    a.stopGreedyScore = argFloat("--stop-greedy-score", a.stopGreedyScore);
-    a.stopGreedyConfirm = argInt("--stop-greedy-confirm", a.stopGreedyConfirm);
     a.snapshotEvery = argInt("--snapshot-every", a.snapshotEvery);
+    a.poolSize = argInt("--pool-size", a.poolSize);
+    a.archiveSize = argInt("--archive-size", a.archiveSize);
+    a.poolEvery = argInt("--pool-every", a.poolEvery);
+    a.historicalProb = argFloat("--historical-prob", a.historicalProb);
+    a.externalEvalEvery = argInt("--external-eval-every", a.externalEvalEvery);
+    a.externalEvalGames = argInt("--external-eval-games", a.externalEvalGames);
+    a.externalEvalSims = argInt("--external-eval-sims", a.externalEvalSims);
+    a.externalEvalTurnMs = argInt("--external-eval-turn-ms", a.externalEvalTurnMs);
+    a.externalEngineDir = argStr("--external-engine-dir", a.externalEngineDir);
+    a.externalEngineExe = argStr("--external-engine-exe", a.externalEngineExe);
     if (hasFlag("--no-augment")) a.augment = false;
 }
 
@@ -185,6 +209,127 @@ bool parseEvalOpponents(const std::string& spec, const std::string& outDir,
     return !out.empty();
 }
 
+struct PoolEntry {
+    int update = 0;
+    torch_nn::GomokuNet net{nullptr};
+    std::shared_ptr<torch_nn::NeuralEvaluator> evaluator;
+};
+
+struct SnapshotPool {
+    std::vector<PoolEntry> recent;
+    std::vector<PoolEntry> archive;
+
+    bool empty() const { return recent.empty() && archive.empty(); }
+};
+
+torch_nn::GomokuNet cloneNet(torch_nn::GomokuNet& src, const torch_nn::ModelConfig& cfg,
+                             torch::Device device) {
+    torch_nn::GomokuNet dst(cfg);
+    std::unordered_map<std::string, torch::Tensor> targets;
+    for (const auto& p : dst->named_parameters()) targets[p.key()] = p.value();
+    for (const auto& b : dst->named_buffers()) targets[b.key()] = b.value();
+    auto copyAll = [&](const auto& named) {
+        torch::NoGradGuard no_grad;
+        for (const auto& kv : named) {
+            auto it = targets.find(kv.key());
+            if (it != targets.end()) it->second.copy_(kv.value().detach());
+        }
+    };
+    copyAll(src->named_parameters());
+    copyAll(src->named_buffers());
+    dst->to(device);
+    dst->eval();
+    return dst;
+}
+
+void pushPoolSnapshot(SnapshotPool& pool, torch_nn::GomokuNet& net,
+                      const torch_nn::ModelConfig& cfg, torch::Device device, int update,
+                      int poolSize, int archiveSize, int poolEvery) {
+    PoolEntry e;
+    e.update = update;
+    e.net = cloneNet(net, cfg, device);
+    e.evaluator = std::make_shared<torch_nn::NeuralEvaluator>(e.net, device);
+
+    const int k = poolEvery > 0 ? (update / poolEvery) : 0;
+    const bool isPowerOfTwo = (k > 0) && ((k & (k - 1)) == 0);
+    const bool isCentennial = (update % 100 == 0);
+    if (archiveSize > 0 && (isPowerOfTwo || isCentennial || pool.archive.empty())) {
+        while (static_cast<int>(pool.archive.size()) >= archiveSize && !pool.archive.empty()) {
+            if (pool.archive.size() > 2) {
+                pool.archive.erase(pool.archive.begin() + 1);
+            } else {
+                pool.archive.erase(pool.archive.begin());
+            }
+        }
+        pool.archive.push_back(e);
+    }
+    if (poolSize > 0) {
+        while (static_cast<int>(pool.recent.size()) >= poolSize && !pool.recent.empty()) {
+            pool.recent.erase(pool.recent.begin());
+        }
+        pool.recent.push_back(std::move(e));
+    }
+}
+
+bool saveSnapshotPool(const std::string& outDir, const SnapshotPool& pool) {
+    if (pool.empty()) return false;
+    const std::string dir = outDir + "/hist_pool";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::ofstream meta(dir + "/pool_meta.txt");
+    if (!meta.is_open()) return false;
+    meta << "recent_count " << pool.recent.size() << "\n";
+    for (size_t i = 0; i < pool.recent.size(); ++i) {
+        meta << "recent " << i << " " << pool.recent[i].update << "\n";
+        pool.recent[i].net->save(dir + "/recent_" + std::to_string(i) + ".pt");
+    }
+    meta << "archive_count " << pool.archive.size() << "\n";
+    for (size_t i = 0; i < pool.archive.size(); ++i) {
+        meta << "archive " << i << " " << pool.archive[i].update << "\n";
+        pool.archive[i].net->save(dir + "/archive_" + std::to_string(i) + ".pt");
+    }
+    return true;
+}
+
+bool loadSnapshotPool(const std::string& resumeDir, const torch_nn::ModelConfig& cfg,
+                      torch::Device device, SnapshotPool& pool) {
+    const std::string dir = resumeDir + "/hist_pool";
+    std::ifstream meta(dir + "/pool_meta.txt");
+    if (!meta.is_open()) return false;
+    std::string line;
+    while (std::getline(meta, line)) {
+        std::istringstream is(line);
+        std::string kind;
+        is >> kind;
+        if (kind != "recent" && kind != "archive") continue;
+        size_t idx = 0;
+        int upd = 0;
+        if (!(is >> idx >> upd)) continue;
+        const std::string path =
+            dir + "/" + kind + "_" + std::to_string(idx) + ".pt";
+        if (!std::filesystem::exists(path)) continue;
+        try {
+            torch_nn::GomokuNet snap(cfg);
+            snap->load(path);
+            snap->to(device);
+            snap->eval();
+            PoolEntry e;
+            e.update = upd;
+            e.net = snap;
+            e.evaluator = std::make_shared<torch_nn::NeuralEvaluator>(snap, device);
+            if (kind == "recent") {
+                pool.recent.push_back(std::move(e));
+            } else {
+                pool.archive.push_back(std::move(e));
+            }
+        } catch (const std::exception& ex) {
+            std::cerr << "[warn] failed to load historical snapshot " << path << ": "
+                      << ex.what() << std::endl;
+        }
+    }
+    return !pool.empty();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -231,14 +376,31 @@ int main(int argc, char** argv) {
             !parseEvalOpponents(a.evalOpponents, a.out, evalOpponents)) {
             return 1;
         }
-        bool hasGreedyEval = false;
-        for (const auto& opp : evalOpponents) {
-            if (opp.kind == algo::OpponentKind::Greedy) hasGreedyEval = true;
+        torch_nn::NeuralEvaluator neural(net, device);
+
+        SnapshotPool pool;
+        algo::HistoricalPool spPool;
+        auto syncAlgoPool = [&]() {
+            spPool.recent.clear();
+            spPool.archive.clear();
+            spPool.recent.reserve(pool.recent.size());
+            spPool.archive.reserve(pool.archive.size());
+            for (const auto& e : pool.recent) spPool.recent.push_back({e.update, e.evaluator});
+            for (const auto& e : pool.archive) spPool.archive.push_back({e.update, e.evaluator});
+        };
+        if (!a.resume.empty() && loadSnapshotPool(a.resume, mcfg, device, pool)) {
+            syncAlgoPool();
+            std::cout << "  Restored historical pool: recent=" << pool.recent.size()
+                      << " archive=" << pool.archive.size() << std::endl;
         }
-        if (a.stopGreedyScore > 0.0f && !hasGreedyEval) {
-            std::cerr << "--stop-greedy-score requires greedy in --eval-opponents"
+        if (a.historicalProb > 0.0f && pool.empty()) {
+            const int seedUpdate = std::max(1, startUpdate - 1);
+            pushPoolSnapshot(pool, net, mcfg, device, seedUpdate, a.poolSize, a.archiveSize,
+                             a.poolEvery);
+            syncAlgoPool();
+            saveSnapshotPool(a.out, pool);
+            std::cout << "  Seeded historical pool from current network at u" << seedUpdate
                       << std::endl;
-            return 1;
         }
 
         std::mt19937_64 rng(a.seed);
@@ -255,9 +417,9 @@ int main(int argc, char** argv) {
         spCfg.mcts = spMcts;
         spCfg.tempMoves = a.tempMoves;
         spCfg.maxPlies = a.maxPlies;
+        spCfg.historicalProb = a.historicalProb;
+        spCfg.historicalPool = &spPool;
         algo::SelfPlayRunner runner(spCfg);
-
-        torch_nn::NeuralEvaluator neural(net, device);
 
         torch_nn::TrainConfig tcfg;
         tcfg.lr = a.lr;
@@ -279,18 +441,41 @@ int main(int argc, char** argv) {
             }
         }
 
+        const std::string externalCsvPath = a.out + "/eval_vs_rapfi.csv";
+        if (a.externalEvalEvery > 0) {
+            const auto enginePath =
+                std::filesystem::path(a.externalEngineDir) / a.externalEngineExe;
+            if (!std::filesystem::exists(enginePath)) {
+                std::cerr << "external engine not found: " << enginePath.string() << std::endl;
+                return 1;
+            }
+            const bool hasData = std::filesystem::exists(externalCsvPath) &&
+                                 std::filesystem::file_size(externalCsvPath) > 0;
+            if (!hasData) {
+                std::ofstream f(externalCsvPath);
+                f << "update,games,wins,draws,losses,score,avg_plies\n";
+            }
+        }
+
         std::cout << "AlphaGomokuCPP train: updates=[" << startUpdate << ", "
                   << (startUpdate + a.updates - 1) << "] games=" << a.games
                   << " sims=" << a.sims << " arch=" << mcfg.channels << "x" << mcfg.blocks
                   << " value_hidden=" << mcfg.valueHidden << " device=" << a.backend
                   << " threads=" << a.torchThreads << " buffer=" << a.bufferSize
+                  << " pool=" << a.poolSize << "/" << a.archiveSize << " every=" << a.poolEvery
+                  << " hist_prob=" << fmt(a.historicalProb, 2)
+                  << (a.externalEvalEvery > 0
+                          ? (" ext_eval=" + a.externalEngineExe + " every=" +
+                             std::to_string(a.externalEvalEvery) + " games=" +
+                             std::to_string(a.externalEvalGames))
+                          : "")
                   << (a.resume.empty() ? "" : (" resume=" + a.resume)) << std::endl;
 
         const int lastUpdate = startUpdate + a.updates - 1;
-        int greedyPassStreak = 0;
         for (int update = startUpdate; update <= lastUpdate; ++update) {
             const auto t0 = std::chrono::steady_clock::now();
 
+            syncAlgoPool();
             algo::SelfPlayStats spStats;
             auto samples = runner.generate(neural, rng, &spStats);
             const int newPositions = static_cast<int>(samples.size());
@@ -315,7 +500,8 @@ int main(int argc, char** argv) {
             const double secs =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             std::cout << "[u" << std::setw(5) << std::setfill('0') << update << std::setfill(' ')
-                      << "] sp games=" << spStats.games << " pos=" << newPositions
+                      << "] sp games=" << spStats.games << " league=" << spStats.leagueGames
+                      << " pos=" << newPositions
                       << " B/W/D=" << spStats.blackWins << "/" << spStats.whiteWins << "/"
                       << spStats.draws << " plies=" << fmt(spStats.avgPlies, 1)
                       << " buf=" << buffer.size() << " steps=" << steps
@@ -323,7 +509,13 @@ int main(int argc, char** argv) {
                       << " tot=" << fmt(totalLoss, 3) << ") time=" << fmt(secs, 2) << "s ("
                       << fmt(newPositions / std::max(secs, 1e-6), 0) << " pos/s)" << std::endl;
 
-            bool stopRequested = false;
+            if (a.poolEvery > 0 && a.historicalProb > 0.0f && update % a.poolEvery == 0) {
+                pushPoolSnapshot(pool, net, mcfg, device, update, a.poolSize, a.archiveSize,
+                                 a.poolEvery);
+                syncAlgoPool();
+                saveSnapshotPool(a.out, pool);
+            }
+
             if (a.evalEvery > 0 && (update % a.evalEvery == 0 || update == lastUpdate)) {
                 for (const auto& opp : evalOpponents) {
                     algo::ArenaConfig acfg;
@@ -340,24 +532,30 @@ int main(int argc, char** argv) {
                               << res.draws << "/" << res.losses
                               << " score=" << fmt(res.score, 3)
                               << " avg_plies=" << fmt(res.avgPlies, 1) << std::endl;
-                    if (opp.kind == algo::OpponentKind::Greedy &&
-                        a.stopGreedyScore > 0.0f) {
-                        if (res.score >= a.stopGreedyScore) {
-                            ++greedyPassStreak;
-                        } else {
-                            greedyPassStreak = 0;
-                        }
-                        const int need = std::max(1, a.stopGreedyConfirm);
-                        if (greedyPassStreak >= need) {
-                            stopRequested = true;
-                            std::cout << "    [stop] greedy score " << fmt(res.score, 3)
-                                      << " >= " << fmt(a.stopGreedyScore, 3)
-                                      << " for " << greedyPassStreak << "/" << need
-                                      << " consecutive evals at update " << update
-                                      << std::endl;
-                            break;
-                        }
-                    }
+                }
+            }
+
+            if (a.externalEvalEvery > 0 && update % a.externalEvalEvery == 0) {
+                try {
+                    algo::ExternalMatchConfig ecfg;
+                    ecfg.engineDir = a.externalEngineDir;
+                    ecfg.engineExe = a.externalEngineExe;
+                    ecfg.turnMs = a.externalEvalTurnMs;
+                    ecfg.maxPlies = a.maxPlies;
+                    ecfg.neuralMcts.simulations =
+                        a.externalEvalSims > 0 ? a.externalEvalSims : a.evalSims;
+                    ecfg.neuralMcts.cPuct = a.cPuct;
+                    ecfg.neuralMcts.addRootNoise = false;
+                    const auto res = algo::playAgainstExternal(
+                        neural, std::max(1, a.externalEvalGames), ecfg, rng);
+                    appendEvalCsv(externalCsvPath, update, res);
+                    std::cout << "    [eval u" << update << "] vs rapfi games=" << res.games
+                              << " W/D/L=" << res.wins << "/" << res.draws << "/" << res.losses
+                              << " score=" << fmt(res.score, 3)
+                              << " avg_plies=" << fmt(res.avgPlies, 1) << std::endl;
+                } catch (const std::exception& ex) {
+                    std::cout << "    [eval u" << update << "] vs rapfi failed: " << ex.what()
+                              << std::endl;
                 }
             }
 
@@ -368,7 +566,6 @@ int main(int argc, char** argv) {
             }
 
             torch_nn::saveCheckpoint(net, a.out, update, a.sims, a.seed);
-            if (stopRequested) break;
         }
     } catch (const std::exception& e) {
         std::cerr << "fatal: " << e.what() << std::endl;

@@ -18,13 +18,20 @@ if [ -f ckpt_gomoku/meta.txt ]; then
     RESUME_FLAG="--resume ckpt_gomoku"
 fi
 
+EXT_EVAL_FLAG=""
+if [ -f .external/rapfi_dist/pbrain-rapfi ]; then
+    EXT_EVAL_FLAG="--external-eval-every 100 --external-eval-games 10 --external-eval-sims 128 --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist"
+fi
+
 echo "[$(date -Is)] launching alphagomoku_train (cuda)"
 nohup ./build/alphagomoku_train \
     --backend cuda --torch-threads 1 \
-    --updates 400 --games 128 --sims 128 --mb 512 --steps 0 \
+    --updates 1000000 --games 128 --sims 128 --mb 512 --steps 0 \
     --out ckpt_gomoku $RESUME_FLAG \
-    --eval-every 10 --eval-games 20 --eval-sims 64 \
+    --eval-every 50 --eval-games 20 --eval-sims 64 \
     --eval-opponents random,blocker,greedy \
+    --pool-size 16 --archive-size 16 --pool-every 20 --historical-prob 0.20 \
+    $EXT_EVAL_FLAG \
     --snapshot-every 20 "$@" >> logs/train.log 2>&1 &
 echo $! > ckpt_gomoku/train.pid
 echo "[started] pid=$(cat ckpt_gomoku/train.pid) log=logs/train.log"
