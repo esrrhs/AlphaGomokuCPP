@@ -1,0 +1,49 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "gomoku/board.h"
+#include "torch_nn/ppo_models.h"
+
+namespace algo {
+
+struct ActorEvalConfig {
+    int games = 100;
+    uint64_t seed = 1;
+    std::string csvPath;
+    std::string label;
+    std::string saveDir;
+    int maxSnapshots = 0;
+    int update = 0;
+    double elapsedMinutes = 0.0;
+    int maxPlies = gomoku::kCells;
+};
+
+struct ActorEvalResult {
+    bool ok = false;
+    std::string error;
+    int games = 0;
+    int wins = 0;
+    int draws = 0;
+    int losses = 0;
+    double score = 0.0;
+    double avgPlies = 0.0;
+};
+
+// Greedy-argmax move from a PPO Actor for one board.
+int greedyActorMove(torch_nn::Actor& actor, const gomoku::Board& board);
+
+torch_nn::Actor cloneActor(torch_nn::Actor& src);
+
+ActorEvalResult evaluateActorAgainstGreedy(torch_nn::Actor& actor,
+                                            const ActorEvalConfig& cfg);
+
+ActorEvalResult evaluateActorAgainstActor(torch_nn::Actor& actorA,
+                                          torch_nn::Actor& actorB,
+                                          const ActorEvalConfig& cfg);
+
+// Appends one row to the evaluation CSV (header written when the file is new).
+void appendActorEvalCsv(const ActorEvalConfig& cfg, const ActorEvalResult& res);
+
+}  // namespace algo

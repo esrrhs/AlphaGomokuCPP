@@ -1,23 +1,22 @@
 @echo off
-rem AlphaGomokuCPP - Windows CUDA launch script.
-rem Edit TORCH_LIB below to point at the LibTorch / pip-torch lib directory.
 setlocal
-set ROOT=%~dp0..
-cd /d "%ROOT%"
-
-if "%TORCH_LIB%"=="" set TORCH_LIB=C:\libtorch\lib
-set PATH=%TORCH_LIB%;%PATH%
-
+cd /d "%~dp0\.."
+if not exist ckpt_ppo mkdir ckpt_ppo
 set RESUME_FLAG=
-if exist ckpt_gomoku\meta.txt set RESUME_FLAG=--resume ckpt_gomoku
+if exist ckpt_ppo\meta.txt set RESUME_FLAG=--resume ckpt_ppo
 
-if not exist ckpt_gomoku mkdir ckpt_gomoku
-build\alphagomoku_train.exe ^
-    --backend cuda --torch-threads 1 ^
-    --updates 1000000 --games 128 --sims 128 --mb 512 --steps 0 ^
-    --out ckpt_gomoku %RESUME_FLAG% ^
-    --eval-every 50 --eval-games 20 --eval-sims 64 ^
-    --eval-opponents random,blocker,greedy ^
-    --pool-size 16 --archive-size 16 --pool-every 20 --historical-prob 0.20 ^
-    --snapshot-every 20 %*
+echo Launching AlphaGomokuCPP PPO training on CUDA
+start "" /B build\alphagomoku_train.exe ^
+    --backend cuda --threads 16 --torch-threads 1 ^
+    --updates 1000000 ^
+    --channels 64 --blocks 4 --value-hidden 128 ^
+    --games 768 --epochs 2 --mb 2048 --lr 3e-4 ^
+    --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 ^
+    --oracle-reward --oracle-coef 0.2 ^
+    --pool-size 16 --archive-size 16 --pool-every 20 ^
+    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 ^
+    --out ckpt_ppo %RESUME_FLAG% ^
+    --eval-every 50 --eval-games 100 ^
+    --external-eval-every 0 ^
+    --snapshot-every 50 --seed 1 %*
 endlocal

@@ -1,173 +1,167 @@
 # AlphaGomokuCPP
 
-[![CI](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml)
-[![Language](https://img.shields.io/badge/language-C%2B%2B20-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B20)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/esrrhs/AlphaGomokuCPP)
+A pure C++20 + LibTorch 15×15 freestyle Gomoku AI. **Its training algorithm matches the sibling project [PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP) (PerfectDou-style PPO); only the model (residual CNN Actor/Critic) and the game (Gomoku) differ.**
 
-[**English**](README.md) | [**中文说明**](README_zh.md)
+[中文 README](README_zh.md)
 
-**AlphaGomokuCPP** is a pure **C++20 + LibTorch** AlphaZero-style self-play reinforcement learning and evaluation system for **15×15 freestyle Gomoku (五子棋)**. Its engineering layout (CMake + gtest, batched CPU/GPU execution, periodic arena evaluation with CSV and plotting, checkpoint/resume, CI smoke training) is adapted from the sibling card-game project **[PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)** — changed from imperfect-information three-player shedding to a two-player perfect-information board game.
-
-No pre-trained weights are shipped; train your own `ckpt_gomoku/model.pt`.
-
----
+> Status: `PPO Actor-Critic + hierarchical historical-opponent league + perfect-information oracle difference reward + low-frequency external Rapfi evaluation`. The old AlphaZero MCTS training code remains in the library (`model.h/trainer.h/selfplay.h/arena.h`, also reused by the optional MCTS search opponent), but the main trainer `alphagomoku_train` is now fully PPO.
 
 ## Features
 
-- **Rules engine** ([board.h](src/gomoku/board.h)): 15×15 freestyle Gomoku (five or more in a row wins), incremental win detection with winning line, undo, full-board draw, and neighborhood candidate-move generation.
-- **Features** ([features.h](src/gomoku/features.h)): 3 input planes from the side-to-move's perspective — own stones, opponent stones, last move — plus all 8 D4 dihedral symmetries applied on the fly as training augmentation.
-- **Search** ([mcts.h](src/algo/mcts.h)): two-phase batched PUCT MCTS. Every game in a batch advances in lockstep, and all leaf positions are merged into a **single network forward pass** per simulation. Includes root Dirichlet noise, temperature schedule, visit-count policy targets, and negamax value backup with terminal detection. Expansion is restricted to the `candidateRadius = 2` neighbourhood of existing stones by default (`MCTSConfig`), which focuses a small simulation budget and shrinks the tree (~24 children instead of up to 225).
-- **Network** ([model.h](src/torch_nn/model.h)): residual CNN with a policy head (225 logits) and a value head (tanh). Configurable `--channels`, `--blocks`, `--value-hidden`; default is 64 channels / 4 blocks / 128 value hidden.
-- **Training** ([trainer.h](src/torch_nn/trainer.h), [selfplay.h](src/algo/selfplay.h)): self-play (mixed with historical-pool league games) → ring replay buffer → cross-entropy on MCTS visit policy + MSE on final outcome; Adam with weight decay; gradient clipping; auto or fixed gradient steps per update. The historical pool follows the sibling project: a **recent rolling pool + geometric archive**. Every `--pool-every` updates the current network is snapshotted; each game has `--historical-prob` chance that one seat is played by a frozen snapshot (only the current network's seat produces training samples; the snapshot plays greedily). This prevents rock-paper-scissors cycling/collapse against a single evolving opponent. The pool is saved and restored with checkpoints (`hist_pool/`).
-- **Evaluation** ([arena.h](src/algo/arena.h)): a three-rung built-in baseline ladder — **random**, **blocker** (takes immediate wins / blocks immediate fives, otherwise random), and **greedy** (window pattern scoring) — plus checkpoint-vs-checkpoint matches (`--opponent ckpt --opp-ckpt ...`), all color-swapped with batched MCTS. Periodic evaluation runs every `--eval-every` updates against built-in anchors; an optional low-frequency external evaluation (`--external-eval-every`) runs our network against the strong **Rapfi** engine (NNUE weights via a Piskvork-protocol subprocess, installed locally under `.external/rapfi_dist/`, not redistributed) and appends `eval_vs_rapfi.csv`. `tools/plot_eval.py` / `scripts/auto_plot.sh` render these CSVs into curves.
-- **Checkpoints**: `model.pt` + `meta.txt` (update, architecture, sims, seed) + `hist_pool/`; `--resume` restores architecture, historical pool and continues at the next update; optional snapshots; CSV logging + auto-refreshed curve image during training.
-- **Tests & CI**: 27 gtest cases covering rules, features, MCTS/self-play/league pool/arena and the network/trainer; GitHub Actions on Linux/macOS/Windows including an end-to-end training/eval/resume smoke test.
+- **Board & rules** (`src/gomoku/board.*`): 15×15 freestyle, five or more in a row horizontally/vertically/diagonally wins, full-board draw; incremental win detection.
+- **Features** (`src/gomoku/features.*`): three `15×15` side-to-move planes — own stones, opponent stones, opponent last move (one-hot).
+- **PPO models** (`src/torch_nn/ppo_models.*`): separate **Actor** (policy, 225 logits, illegal cells masked to `-1e9`) and **Critic** (value) residual CNNs (default `64×4`, final linear layer of both zero-initialized, matching PerfectPaoCPP/PerfectDou's separate Actor and Critic).
+- **PPO learner** (`src/torch_nn/ppo_learner.*`): separate Adam optimizers; clipped surrogate policy loss + entropy bonus; clipped critic MSE; gradient clipping `0.5 / 5.0`; fixed lr/ent with per-epoch average approximate-KL early stop (`> 1.5 × --target-kl`); `--epochs` passes over minibatches of `--mb`.
+- **Rollout / league** (`src/algo/rollout.*`): `--threads` concurrent rollout workers, all active games advance in lockstep with per-seat streams (Black/White). Per game, league selection mirrors the sibling project:
+  - `--historical-prob` (default 0.2): one seat plays a frozen historical Actor snapshot (70% recent rolling pool / 30% geometric archive);
+  - `--rule-opponent-prob` (default 0.15): one seat plays the greedy window-scoring rule agent;
+  - `--search-opp-prob` (default 0): one seat plays an MCTS search opponent (Gomoku counterpart of PIMC seats; configure with `--search-opp-sims`);
+  - otherwise pure self-play (both seats current network).
+  Frozen/rule/search seats produce no training samples; current-network seats record transitions, and GAE chains within `(game, seat)` trajectories. Every `--pool-every` updates the current Actor is snapshotted into the recent ring (`--pool-size`) and a geometrically spaced archive (`--archive-size`, powers of two / every 100 updates). The pool is saved/restored with checkpoints (`hist_pool/`).
+- **Perfect-information oracle reward** (Gomoku analogue of PerfectDou's minimum-steps oracle): for each seat `dist = minimum empty cells in any unblocked 5-cell window`, `adv(seat) = dist(seat) - dist(opponent)`; after each move the acting seat receives `(lastAdv - curAdv) × --oracle-coef` (default 0.2), plus terminal `+1/-1/0`.
+- **GAE / PPO** (`src/algo/ppo.*`, `src/torch_nn/tensor_bridge.*`): `gamma=1.0`, `lambda=0.95`; GAE chained per `gameId` (unique per game/seat); global advantage normalization; PPO clipped surrogate + entropy, critic `0.5 * vfCoef * (v-ret)^2` (`vfCoef=0.5`).
+- **Periodic evaluation**:
+  - every `--eval-every` updates (async by default) a cloned Actor plays `--eval-games` color-swapped games vs the greedy rule agent with **greedy argmax, no MCTS**, saves snapshots to `<out>/eval_snapshots/u<N>/actor.pt` and appends `eval_vs_greedy.csv`;
+  - every `--external-eval-every` updates (default 250, low frequency) it plays `--external-eval-games` (30) games vs the strong external **Rapfi** engine (NNUE via Piskvork-protocol subprocess, 300ms/move by default), appending `eval_vs_rapfi.csv`;
+  - `scripts/auto_plot.sh` watches these CSVs and refreshes `eval_curves.png`.
+- **Checkpoints** (aligned with the sibling): `actor.pt`, `critic.pt`, `opt.pt`, `meta.txt`, `hist_pool/`; `--resume <dir>` restores models/optimizer/historical pool and continues at `meta.update + 1`. Training never auto-stops; it runs until `--updates` (final absolute update index, default 100000) or manual termination.
+- **Tests & CI**: 30 gtest cases covering board/features/MCTS/legacy components/PPO models/learner/GAE/rollout league/Actor evaluation; GitHub Actions builds/tests on Linux/macOS/Windows and runs a PPO train/eval/resume smoke test.
 
----
-
-## Quick start
+## Build
 
 ```bash
-pip install torch
-export CMAKE_PREFIX_PATH=$(python -c "import torch; print(torch.utils.cmake_prefix_path)")
+# Requirements: CMake >= 3.12, a C++20 compiler, LibTorch (from PyTorch C++ libs)
+export CMAKE_PREFIX_PATH=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build --output-on-failure        # 27 tests
-
-# Starter run (or scripts/run_cpu_mac.sh for a lighter CPU recipe)
-./build/alphagomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
-    --out ckpt_gomoku \
-    --eval-every 10 --eval-games 10 --eval-sims 32 \
-    --eval-opponents random,blocker,greedy --snapshot-every 20
-
-# Keep eval_curves.png updated while training runs (optional)
-./scripts/auto_plot.sh ckpt_gomoku &
-
-# Evaluate the checkpoint (even --games gives balanced colors)
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent blocker
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
-    --opponent ckpt --opp-ckpt some_other_ckpt
-# External strong engine Rapfi (install it under .external/rapfi_dist/ first)
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 10 --sims 128 \
-    --opponent rapfi --engine-dir .external/rapfi_dist --turn-ms 300
-# Append one evaluation row to a CSV (handy for backfilling snapshots)
-./build/alphagomoku_eval --ckpt ckpt_gomoku/snapshots/u300 --games 10 --sims 32 \
-    --opponent random --csv ckpt_gomoku/eval_vs_random.csv --update 300
-
-# Resume: architecture comes from meta.txt, training continues at update + 1
-./build/alphagomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
-    --out ckpt_gomoku --resume ckpt_gomoku
-
-# Plot the per-anchor evaluation curves (score and average game length)
-python tools/plot_eval.py \
-    --csv ckpt_gomoku/eval_vs_random.csv ckpt_gomoku/eval_vs_blocker.csv ckpt_gomoku/eval_vs_greedy.csv \
-    --labels "vs random" "vs blocker" "vs greedy" --out ckpt_gomoku/eval_curves.png
+ctest --test-dir build --output-on-failure   # 30 tests
 ```
 
-Windows / Linux CUDA recipes: [scripts/run_cuda.bat](scripts/run_cuda.bat), [scripts/run_cuda_linux.sh](scripts/run_cuda_linux.sh), stop with [scripts/stop_all_linux.sh](scripts/stop_all_linux.sh) / [scripts/stop_mac.sh](scripts/stop_mac.sh).
+Runtime library path:
 
----
+```bash
+export DYLD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.dirname(torch.__file__),'lib'))"):$DYLD_LIBRARY_PATH   # macOS
+export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.dirname(torch.__file__),'lib'))"):$LD_LIBRARY_PATH     # Linux
+```
 
-## Training options (selected)
+## Training
 
-| Option | Default | Meaning |
-| :--- | :--- | :--- |
-| `--updates` | 200 | Number of training updates to run |
-| `--games` | 64 | Self-play games per update (also inference batch width) |
-| `--sims` | 128 | MCTS simulations per move in self-play |
-| `--c-puct` | 1.5 | PUCT exploration constant |
-| `--dirichlet-alpha` / `--dirichlet-eps` | 0.3 / 0.25 | Root Dirichlet noise |
-| `--temp-moves` | 12 | Plies played with temperature 1, then greedy |
-| `--mb` | 256 | Minibatch size for training |
-| `--steps` | 0 | Gradient steps per update; 0 = `ceil(new_positions * epochs / mb)` |
-| `--epochs` | 1 | Multiplier used when `--steps 0` |
-| `--lr` / `--weight-decay` | 1e-3 / 1e-4 | Adam settings |
-| `--value-coef` / `--grad-clip` | 1.0 / 5.0 | Value loss weight / gradient clip norm |
-| `--buffer` | 100000 | Replay capacity (≈110 MB RAM at default sample size) |
-| `--channels` / `--blocks` / `--value-hidden` | 64 / 4 / 128 | Network architecture |
-| `--no-augment` | off | Disable random D4 symmetry augmentation |
-| `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 32 | Periodic arena evaluation (0 disables) |
-| `--eval-opponents` | `random,blocker,greedy` | Comma-separated anchor list; each gets its own `eval_vs_<name>.csv` |
-| `--pool-size` / `--archive-size` | 16 / 16 | Historical pool: recent rolling snapshots / geometric archive snapshots |
-| `--pool-every` | 20 | Add current network to the pool every N updates (0 disables) |
-| `--historical-prob` | 0.2 | Fraction of self-play games where one seat faces a frozen pool snapshot |
-| `--external-eval-every` | 0 (off) | Run external engine evaluation every N updates (e.g. 100; 0 disables) |
-| `--external-eval-games` / `--external-eval-sims` | 10 / 96 | Games per external eval / our MCTS simulations per move |
-| `--external-eval-turn-ms` | 300 | External engine thinking time per move (ms, 1 thread) |
-| `--external-engine-dir` / `--external-engine-exe` | `.external/rapfi_dist` / `pbrain-rapfi` | Rapfi executable directory / executable name |
-| `--snapshot-every` | 0 | Save `<out>/snapshots/u<update>/` every N updates |
-| `--backend` / `--torch-threads` | cpu / 1 | `cpu`, `cuda`, `mps`; PyTorch intra-op threads |
-| `--seed` | 1 | RNG seed |
-| `--max-plies` | 225 | Games exceeding this count as draws (handy for smoke tests) |
+```bash
+./build/alphagomoku_train \
+    --backend cpu --threads 2 --torch-threads 1 \
+    --updates 1000000 \
+    --channels 64 --blocks 4 --value-hidden 128 \
+    --games 32 --epochs 1 --mb 2048 --lr 1.1e-4 \
+    --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
+    --oracle-reward --oracle-coef 0.2 \
+    --pool-size 16 --archive-size 16 --pool-every 20 \
+    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
+    --out ckpt_ppo64 \
+    --eval-every 50 --eval-games 100 \
+    --external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 \
+    --external-engine-dir .external/rapfi_dist --external-engine-exe pbrain-rapfi \
+    --snapshot-every 50 --seed 1
+```
 
-`--resume <dir>` restores the model, architecture, update counter and historical pool (`hist_pool/`) from `<dir>` and starts at `update + 1`. The replay buffer and Adam moments are not persisted and start fresh after a resume. Training does **not** stop automatically; it keeps self-playing until `--updates` is reached or it is stopped manually.
+On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recipe); GPU only accelerates learning/inference and does not change the training algorithm. Note `--updates` is the absolute final update index (resuming continues from `meta.update + 1`). To resume, repeat the command with `--resume ckpt_ppo64` (requires `actor.pt/critic.pt/opt.pt/meta.txt`).
 
----
+## Standalone evaluation
+
+```bash
+# vs greedy rule agent (greedy argmax, no MCTS)
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy
+# vs another checkpoint
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent ckpt --opp-ckpt other_ckpt
+# vs external Rapfi (installed under .external/rapfi_dist/)
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 30 --opponent rapfi \
+    --engine-dir .external/rapfi_dist --turn-ms 300
+# append to a CSV
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy \
+    --csv ckpt_ppo64/eval_manual.csv --update 999
+```
+
+## Alignment with PerfectPaoCPP
+
+| Item | Implementation |
+|---|---|
+| Algorithm | On-policy PPO Actor-Critic with separate Actor/Critic and Adam optimizers |
+| GAE | `gamma=1.0`, `lambda=0.95`; per-seat trajectory chaining; global advantage normalization |
+| PPO | `clip=0.2`, constant `ent=0.03`, `epochs=2/1`, `mb=2048`, `target-kl=0.03` with early stop at `1.5×target_kl`, grad clip `0.5/5.0`, `vf_coef=0.5` |
+| lr | Constant (default `3e-4`; long local recipe `1.1e-4`); no cosine schedule or oracle curriculum switches |
+| Historical pool | Recent ring + geometric archive; snapshot every `--pool-every` updates; 70%/30% sampling; default league probabilities `20%` historical / `15%` rule / `0%` search |
+| Oracle dense reward | Perfect-information distance-to-five difference advantage reward with constant `0.2` coefficient |
+| Evaluation | Periodic async eval vs rule agent (greedy argmax, no search); low-frequency external strong-engine eval; eval snapshots + CSV append |
+| Checkpoints | `actor.pt` / `critic.pt` / `opt.pt` / `meta.txt` / `hist_pool/`; resume restores optimizer and pool |
+| Only differences | Model (15×15 residual CNN Actor/Critic) and game (Gomoku rules/features/distance-to-five oracle); local CPU uses `--games 32` instead of 256 because the 64×4 CNN is much heavier (algorithm/hyperparameters unchanged) |
+
+### Key flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--updates` | 100000 | Final absolute update index (resume starts at meta.update+1) |
+| `--start-update` | 1 | Explicit starting update (overrides meta) |
+| `--games` | 768 | Games per rollout chunk |
+| `--threads` | logical CPUs (1..16) | Rollout worker threads |
+| `--torch-threads` | 1 | LibTorch intra-op threads (use with `OMP_NUM_THREADS=1`) |
+| `--channels` / `--blocks` / `--value-hidden` | 64 / 4 / 128 | Actor/Critic residual CNN config |
+| `--epochs` / `--mb` | 2 / 2048 | PPO epochs per update / minibatch size |
+| `--lr` / `--clip` / `--ent` | 3e-4 / 0.2 / 0.03 | Constant PPO hyperparameters |
+| `--gamma` / `--lambda` / `--target-kl` | 1.0 / 0.95 / 0.03 | GAE and KL early stopping |
+| `--oracle-reward` / `--no-oracle-reward` / `--oracle-coef` | on / — / 0.2 | Perfect-information oracle difference reward |
+| `--pool-size` / `--archive-size` / `--pool-every` | 16 / 16 / 20 | Historical pool sizes and snapshot cadence |
+| `--historical-prob` / `--rule-opponent-prob` / `--search-opp-prob` | 0.2 / 0.15 / 0.0 | League opponent probabilities (search = MCTS opponent, PIMC counterpart) |
+| `--search-opp-sims` | 60 | MCTS simulations per move for optional search opponent |
+| `--seed` / `--out` / `--resume` | 1 / ckpt_long / empty | Seed, output directory, resume directory |
+| `--snapshot-every` | 50 | Full checkpoint cadence |
+| `--eval-every` / `--eval-games` | 200 / 100 | Greedy rule-agent eval cadence/games (`--eval-sync` for synchronous) |
+| `--eval-csv` / `--eval-save-dir` / `--eval-max-snapshots` | auto | Eval CSV, snapshot directory, snapshot retention (0 = keep all) |
+| `--external-eval-every` / `--external-eval-games` / `--external-eval-turn-ms` | 500 / 30 / 300 | Low-frequency Rapfi eval settings (0 = off) |
+| `--external-engine-dir` / `--external-engine-exe` | `.external/rapfi_dist` / `pbrain-rapfi` | Rapfi directory / executable |
+| `--backend` | cpu | `cpu` / `cuda` / `mps` (Apple Silicon only) |
+
+## External strong model: Rapfi
+
+- [Rapfi](https://github.com/dotb1ue/rapfi) is a champion-level open-source Gomoku engine (GPL v3, Alpha-Beta + NNUE); weights come from [rapfi-networks](https://github.com/dotb1ue/rapfi-networks) (CC0).
+- We talk to it over a Piskvork-protocol subprocess ([external_engine.cpp](src/algo/external_engine.cpp)) **for low-frequency evaluation only**; it is not used for training and is not redistributed. Local install lives under `.external/rapfi_dist/` (gitignored): `pbrain-rapfi`, `config.toml` (`coord_conversion_mode = "none"`) and weights.
+- If it is not installed, set `--external-eval-every 0`; the built-in greedy rule-agent evaluation still works.
+
+## Training loop
+
+1. **Rollout**: `--games` games advance in lockstep across rollout workers; current Actor samples moves in batches (obs/action/logp/old Critic value), rule seats move directly, historical snapshots batch by snapshot, optional search seats run MCTS. Transitions are recorded per seat and oracle step rewards are added.
+2. **GAE / PPO update**: merge both seat streams → GAE per `(game,seat)` → advantage normalization → `--epochs` random-minibatch PPO (Actor surrogate + entropy; Critic MSE; KL early stop).
+3. **Weight sync**: copy learner Actor/Critic parameters and BatchNorm buffers to CPU rollout copies.
+4. **Historical pool**: every `--pool-every` updates snapshot the current Actor into recent/archive.
+5. **Checkpoint & eval**: full checkpoint every `--snapshot-every` updates; periodic async greedy rule-agent eval and low-frequency Rapfi eval, with snapshots and CSV logging.
 
 ## Outputs
 
-- `<out>/model.pt` — network weights (latest update)
-- `<out>/meta.txt` — `update`, `channels`, `blocks`, `value_hidden`, `sims`, `seed`
-- `<out>/eval_vs_<anchor>.csv` — `update,games,wins,draws,losses,score,avg_plies` per evaluation anchor (`random`, `blocker`, `greedy`, `rapfi`)
-- `<out>/hist_pool/` — historical opponent pool snapshots (`pool_meta.txt` + `recent_*.pt` / `archive_*.pt`), restored on resume
-- `<out>/eval_curves.png` — score + average game length curves rendered by `tools/plot_eval.py` / `scripts/auto_plot.sh`
-- `<out>/snapshots/u<N>/model.pt` + `meta.txt` when `--snapshot-every > 0`
-
-`score = (wins + 0.5 * draws) / games`. In the arena, even-indexed games give the neural side Black and odd-indexed games White; use an even `--games` for color balance.
-
----
+- `<out>/actor.pt`, `<out>/critic.pt`, `<out>/opt.pt` — PPO Actor/Critic/optimizer checkpoints
+- `<out>/meta.txt` — `update / seed / lr / ent / oracle_reward / oracle_coef / channels / blocks / value_hidden`
+- `<out>/hist_pool/` — `pool_meta.txt` + `recent_*_actor.pt` / `archive_*_actor.pt`
+- `<out>/eval_vs_greedy.csv`, `<out>/eval_vs_rapfi.csv` — `update,minutes,timestamp,label,games,wins,draws,losses,score,avg_plies`
+- `<out>/eval_snapshots/u<N>/actor.pt` — evaluation snapshots
+- `<out>/eval_curves.png` — rendered by `tools/plot_eval.py` / `scripts/auto_plot.sh`
 
 ## Layout
 
 ```
-src/gomoku/      board rules, features/symmetries, built-in agents (random, greedy)
-src/algo/        batched PUCT MCTS, self-play/league runner, arena, Rapfi Piskvork bridge, replay buffer
-src/torch_nn/    residual policy+value network, neural evaluator, trainer, checkpoints
-src/train_main.cpp   alphagomoku_train entry point
-src/eval_main.cpp    alphagomoku_eval entry point
-tests/           gtest suites (board, features, mcts, model)
-tools/           plot_eval.py (multi-CSV curve renderer with dedup + auto labels)
-scripts/         CPU macOS / CUDA Linux / CUDA Windows launch and stop scripts, auto_plot.sh
+src/
+  gomoku/        rules, features, built-in rule agents (greedy / blocker / random)
+  algo/          batched MCTS, PPO rollout/GAE, Actor eval, Rapfi bridge;
+                 legacy AlphaZero selfplay/arena/replay kept for MCTS search opponent & tests
+  torch_nn/      PPO Actor/Critic, PPO learner, tensor bridge, eval/checkpoints;
+                 legacy GomokuNet/trainer kept for MCTS search opponent & tests
+  train_main.cpp PPO training entry (aligned with PerfectPaoCPP)
+  eval_main.cpp  standalone PPO Actor evaluation entry
+tests/           gtest suite (30 tests)
+tools/           plot_eval.py (CSV -> PNG curves)
+scripts/         run_cuda_linux.sh / run_cuda.bat / run_cpu_mac.sh / auto_plot.sh / stop scripts
+.github/workflows/ci.yml  Linux/macOS/Windows build, test and PPO smoke test
 ```
 
----
+## Notes
 
-## How it works
-
-1. **Self-play / league**: `--games` games advance in lockstep. Each game has `--historical-prob` chance to have one seat played by a frozen snapshot from the historical pool (70% recent rolling pool / 30% archive when both exist; pure self-play otherwise). For each move every active game runs `--sims` PUCT simulations; leaf boards are grouped by the network that must evaluate them and batched per network. Current-network seats use the temperature schedule and record training samples (normalized root visits with Dirichlet noise at the root); frozen league seats play greedily and do not produce training samples. Every `--pool-every` updates the current network is added to the recent pool and, at powers of two / every 100 updates, to the geometric archive.
-2. **Learning**: positions go into the replay buffer; each update trains on random minibatches with random symmetry augmentation, minimizing policy cross-entropy against visit targets plus `--value-coef` × value MSE against the final outcome (+1 win / −1 loss / 0 draw from each position's side-to-move perspective).
-3. **Evaluation**: every `--eval-every` updates, the current network plays color-swapped batched-MCTS matches against each anchor in `--eval-opponents` — `random`, `blocker` (immediate win / block immediate five, otherwise random), and `greedy` (window pattern scoring) — appending a row to `eval_vs_<anchor>.csv`. Every `--external-eval-every` updates it additionally plays a small match against the external Rapfi engine (Piskvork-protocol subprocess, default 300ms/move), appending `eval_vs_rapfi.csv`. `scripts/auto_plot.sh` watches those CSVs and redraws `eval_curves.png` whenever new rows appear, exiting after the training process ends.
-
----
-
-## Tips
-
-- **Stronger play**: raise `--sims` (64 → 200 → 400), train more updates with more games per update. Since `--games` is also the inference batch width, larger game batches use the CPU/GPU more efficiently.
-- **GPU**: `--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512` (see `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`).
-- **64×4 + sims128 continuous run (historical-pool league + low-frequency Rapfi eval)** (use `--backend cuda` on a GPU machine; use a fresh output dir or resume same architecture because 32×2 weights are shape-incompatible):
-  ```bash
-  ./build/alphagomoku_train --updates 1000000 \
-      --channels 64 --blocks 4 --value-hidden 128 \
-      --games 12 --sims 128 --mb 128 --epochs 2 \
-      --out ckpt_gomoku64 \
-      --pool-size 16 --archive-size 16 --pool-every 10 --historical-prob 0.20 \
-      --eval-every 50 --eval-games 10 --eval-sims 96 --eval-opponents greedy \
-      --external-eval-every 100 --external-eval-games 10 --external-eval-sims 128 \
-      --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist \
-      --snapshot-every 20
-  ```
-  On CUDA raise `--games 128 --mb 512 --torch-threads 1`. Training never stops automatically: it keeps self-playing, updates the historical pool, and periodically appraises against Rapfi. Rapfi is a GPL v3 external engine (CC0 weights) not redistributed here; set `--external-eval-every 0` if it is not installed.
-- **CPU**: keep `--torch-threads` at 1–2; the batched self-play already amortizes network overhead across games. A lighter CPU recipe (`--channels 32 --blocks 2 --value-hidden 64 --games 12 --sims 32 --eval-sims 16`, as in `scripts/run_cpu_mac.sh`) is ~10× faster per update than the 64×4 defaults.
-- **Smoke tests / CI**: tiny `--channels 16 --blocks 1 --value-hidden 16 --max-plies 20 --sims 6` gives a complete update in well under a second on CPU.
-
----
-
-## References
-
-1. Silver, D. et al. *Mastering the game of Go without human knowledge*. Nature, 2017 (AlphaZero).
-2. junxiaosong/AlphaZero_Gomoku — AlphaZero reference implementation for Gomoku.
-3. [PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP) / PerfectDouCPP — C++20 + LibTorch training framework layout this project follows.
-4. Freestyle Gomoku rules: 15×15 board, Black moves first, five or more stones in a row wins.
+- **Local CPU 64×4**: the residual CNN is heavy on a dual-core CPU; the local recipe uses `--threads 2 --torch-threads 1 --games 32 --epochs 1 --lr 1.1e-4 --snapshot-every 50` and `OMP_NUM_THREADS=1`, with `scripts/auto_plot.sh ckpt_ppo64` refreshing curves.
+- **GPU**: switch to `--backend cuda` and scale `--threads 16 --games 768 --mb 2048`; all other training details are identical.
+- **Old AlphaZero checkpoints are incompatible**: `ckpt_gomoku64/model.pt` is the old single-network AlphaZero format and cannot be resumed as a PPO `actor.pt/critic.pt`; PPO uses a fresh output directory.
+- **Rapfi eval**: early `eval_vs_rapfi.csv` scores will likely stay near 0 (Rapfi at 300ms/move is very strong); watch the trend over long PPO runs.

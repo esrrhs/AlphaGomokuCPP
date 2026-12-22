@@ -27,9 +27,15 @@ add_library(alphagomoku STATIC
   src/algo/mcts.cpp
   src/algo/selfplay.cpp
   src/algo/arena.cpp
+  src/algo/eval_actor.cpp
   src/algo/external_engine.cpp
+  src/algo/ppo.cpp
   src/algo/replay.cpp
+  src/algo/rollout.cpp
   src/torch_nn/model.cpp
+  src/torch_nn/ppo_models.cpp
+  src/torch_nn/ppo_learner.cpp
+  src/torch_nn/tensor_bridge.cpp
   src/torch_nn/checkpoint.cpp
   src/torch_nn/batch_eval.cpp
   src/torch_nn/trainer.cpp
@@ -70,3 +76,7 @@ gtest_discover_tests(test_mcts)
 add_executable(test_model tests/test_model.cpp)
 target_link_libraries(test_model PRIVATE alphagomoku GTest::gtest_main)
 gtest_discover_tests(test_model)
+
+add_executable(test_ppo tests/test_ppo.cpp)
+target_link_libraries(test_ppo PRIVATE alphagomoku GTest::gtest_main)
+gtest_discover_tests(test_ppo)

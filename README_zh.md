@@ -1,174 +1,169 @@
 # AlphaGomokuCPP
 
-[![CI](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml)
-[![Language](https://img.shields.io/badge/language-C%2B%2B20-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B20)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/esrrhs/AlphaGomokuCPP)
+纯 C++20 + LibTorch 实现的 15×15 无禁手五子棋 AI：**训练算法与兄弟项目 [PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)（PerfectDou 系 PPO）保持一致，仅模型（残差 CNN Actor/Critic）与棋局（五子棋）不同。**
 
-[**English**](README.md) | [**中文说明**](README_zh.md)
+[English README](README.md)
 
-**AlphaGomokuCPP** 是一套纯 **C++20 + LibTorch** 的 **15×15 无禁手五子棋** AlphaZero 风格自对弈强化学习训练与评测系统。
-工程结构（CMake + gtest、CPU/GPU 批处理、周期竞技场评测 + CSV/绘图、断点续训、CI 冒烟训练）参考兄弟项目 **[PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)**，从三人不完全信息跑得快改造为双人完全信息棋类。
+> 状态：`PPO Actor-Critic + 历史对手池联赛 + 完美信息 oracle 差分奖励 + 低频外部 Rapfi 评估`。旧的 AlphaZero MCTS 自对弈代码保留在库中（`model.h/trainer.h/selfplay.h/arena.h`，也是可选 MCTS 搜索对手的基础），但主训练入口 `alphagomoku_train` 已完全切换为 PPO。
 
-仓库不附带预训练权重，请自行训练得到 `ckpt_gomoku/model.pt`。
+## 功能特性
 
----
+- **棋盘与规则**（`src/gomoku/board.*`）：15×15 无禁手，横竖斜连续 ≥5 子胜，满盘和棋；增量判胜与合法点生成。
+- **状态特征**（`src/gomoku/features.*`）：从当前行棋方视角编码 3 个 `15×15` 平面——己方棋子、对方棋子、对手上一步（one-hot）。
+- **PPO 模型**（`src/torch_nn/ppo_models.*`）：独立的 **Actor**（策略，225 logits，非法点 mask 为 `-1e9`）与 **Critic**（局面价值），均为残差 CNN（默认 `64×4`，策略/价值头最终线性层零初始化，初始策略对合法点均匀、初始价值为 0）。这与兄弟项目的独立 Actor/Critic 结构一致。
+- **PPO 训练器**（`src/torch_nn/ppo_learner.*`）：独立 Adam（actor/critic）；策略裁剪 surrogate + 熵正则、critic MSE、actor/critic 梯度裁剪（`0.5 / 5.0`）；固定 `lr` 与 `ent`，按 epoch 平均近似 KL 提前停止（`> 1.5 × --target-kl`）；每轮从 `--mb` 切 minibatch，`--epochs` 轮。
+- **Rollout / 联赛**（`src/algo/rollout.*`）：`--threads` 个并发 rollout worker，所有活跃棋局按座位（黑/白两条轨迹流）推进；每局按概率选择：
+  - `--historical-prob`（默认 0.2）：一个座位对战历史池冻结 Actor 快照（70% recent 滚动池 / 30% archive 几何归档）；
+  - `--rule-opponent-prob`（默认 0.15）：一个座位对战规则 Agent（`greedy` 窗口棋型打分）；
+  - `--search-opp-prob`（默认 0）：一个座位对战 MCTS 搜索对手（对应兄弟项目的 PIMC 搜索座位，可用 `--search-opp-sims` 设置模拟次数）；
+  - 其余为纯自对弈（双方当前网络）。
+  历史/规则/搜索座位只走棋、不产生训练样本；当前网络两个座位都会记录样本（按 `(game, seat)` 分离轨迹，GAE 在同一座位内链式回溯）。`--pool-every` 轮末把当前 Actor 推入池：recent 环形池（`--pool-size`）与几何归档 archive（`--archive-size`，2 的幂/每 100 轮）；池随检查点保存/恢复（`hist_pool/`）。
+- **完美信息 oracle 奖励**（五子棋对应 PerfectDou 的“最少剩几步”）：对每个座位计算 `dist = 任意未被对手封堵的 5 连窗口中最少空位数`，`adv(seat) = dist(seat) - dist(opponent)`；每步走子后该座位获得 `(lastAdv - curAdv) × --oracle-coef`（默认 0.2）的差分密集奖励；终局再叠加 `+1/-1/0`。
+- **GAE / PPO 目标**（`src/algo/ppo.*`、`src/torch_nn/tensor_bridge.*`）：`gamma=1.0`、`lambda=0.95`；按 `gameId`（每局每座位唯一）链式计算 GAE；全局优势归一化；策略交叉熵变为 PPO clipped surrogate + 熵奖励，critic 为 `0.5 * vfCoef * (v-ret)^2`（`vfCoef=0.5`）。
+- **周期评测**：
+  - 每 `--eval-every` 轮（异步）克隆当前 Actor 对战 `greedy` 规则 Agent（`--eval-games` 局，黑白互换，**贪心 argmax，无 MCTS**），保存评测快照到 `<out>/eval_snapshots/u<N>/actor.pt` 并写 `eval_vs_greedy.csv`；
+  - 每 `--external-eval-every` 轮（默认 250，低频）对战外部强力引擎 **Rapfi**（NNUE，Piskvork 协议子进程，默认 300ms/步，`--external-eval-games 30`），写 `eval_vs_rapfi.csv`；
+  - `scripts/auto_plot.sh` 监听 CSV 自动刷新 `eval_curves.png`。
+- **检查点**（对齐兄弟项目）：`actor.pt`、`critic.pt`、`opt.pt`、`meta.txt`、`hist_pool/`；`--resume <dir>` 恢复模型/优化器/历史池并从 `meta.update + 1` 继续。训练不会自动停止，持续到 `--updates` 指定的**最终轮次编号**（默认 100000，可设很大）或手动停止。
+- **测试与 CI**：30 个 gtest 用例覆盖棋盘/特征/MCTS/旧组件/PPO 模型/PPO learner/GAE/rollout 联赛/Actor 评测；GitHub Actions 在 Linux/macOS/Windows 上编译测试并执行 PPO 训练/评测/续训端到端冒烟测试。
 
-## 主要特性
-
-- **规则引擎**（[board.h](src/gomoku/board.h)）：15×15 无禁手五子棋（连成五子及以上即胜），落子增量判胜并记录获胜连线、支持悔棋、满盘和棋、邻近候选点生成。
-- **特征编码**（[features.h](src/gomoku/features.h)）：从当前行棋方视角编码 3 个平面——己方棋子、对方棋子、上一步落点；训练时在线使用全部 8 种 D4 二面体对称做数据增强。
-- **搜索**（[mcts.h](src/algo/mcts.h)）：两阶段批处理 PUCT MCTS。一个批次内多盘棋同步推进，每步模拟把所有活跃棋局的叶子局面合并成**一次网络前向**。支持根节点 Dirichlet 噪声、温度采样、以访问次数作为策略目标、带终局判定的 negamax 价值回传。默认将扩展限制在已有棋子周围 `candidateRadius = 2` 的邻域（可在 `MCTSConfig` 调整），把小预算集中在相关着法并显著缩小树体（约 24 个子节点而不是最多 225 个）。
-- **网络**（[model.h](src/torch_nn/model.h)）：残差 CNN，策略头输出 225 个 logits，价值头输出 tanh 标量。`--channels`、`--blocks`、`--value-hidden` 可调，默认 64 通道 / 4 残差块 / 128 价值隐藏层。
-- **训练**（[trainer.h](src/torch_nn/trainer.h)、[selfplay.h](src/algo/selfplay.h)）：自对弈（混入历史对手池联赛）→ 环形回放池 → MCTS 访问策略交叉熵 + 终局结果 MSE；Adam + 权重衰减 + 梯度裁剪；每轮梯度步数可自动或固定。历史池参考兄弟项目实现为 **recent 滚动池 + 几何归档 archive**：每 `--pool-every` 轮保存当前网络快照，每局按 `--historical-prob` 概率让其中一个座位由冻结快照执子（仅记录当前模型座位的训练样本，对手贪心落子），避免只用单一当前对手造成“石头剪刀布”循环/遗忘；池随检查点保存与恢复（`hist_pool/`）。
-- **评测**（[arena.h](src/algo/arena.h)）：三级内置基线天梯——**random**（随机）、**blocker**（能立即成五就赢、对手四连就挡，否则随机）、**greedy**（窗口棋型打分），另支持与另一检查点对战（`--opponent ckpt --opp-ckpt ...`）；全部黑白互换并使用批处理 MCTS。训练中每 `--eval-every` 轮自动评测内置对手；另外支持低频（`--external-eval-every`）调用外部强力引擎 **Rapfi**（NNUE 网络权重，通过 Piskvork 协议子进程对弈，独立安装于 `.external/rapfi_dist/`，不随仓库分发）写入 `eval_vs_rapfi.csv`。各对手 CSV 由 `tools/plot_eval.py` / `scripts/auto_plot.sh` 绘制曲线。
-- **检查点**：`model.pt` + `meta.txt`（轮次、网络结构、模拟次数、随机种子）+ `hist_pool/`；`--resume` 自动恢复结构、历史池并从下一轮继续；可选快照；CSV 记录 + 训练期间自动刷新曲线图。
-- **测试与 CI**：27 个 gtest 用例覆盖规则、特征、MCTS/自对弈/历史对手池/竞技场、网络与训练器；GitHub Actions 在 Linux/macOS/Windows 上编译测试，并执行训练/评测/续训端到端冒烟测试。
-
----
-
-## 快速开始
+## 构建
 
 ```bash
-pip install torch
-export CMAKE_PREFIX_PATH=$(python -c "import torch; print(torch.utils.cmake_prefix_path)")
+# 依赖：CMake >= 3.12、C++20 编译器、LibTorch（PyTorch C++ 库）
+export CMAKE_PREFIX_PATH=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build --output-on-failure        # 27 项单测
-
-# 起步训练（scripts/run_cpu_mac.sh 提供了更轻量的 CPU 配方）
-./build/alphagomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
-    --out ckpt_gomoku \
-    --eval-every 10 --eval-games 10 --eval-sims 32 \
-    --eval-opponents random,blocker,greedy --snapshot-every 20
-
-# 训练期间自动刷新曲线图（可选）
-./scripts/auto_plot.sh ckpt_gomoku &
-
-# 评测（--games 取偶数可保证黑白平衡）
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent blocker
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
-    --opponent ckpt --opp-ckpt some_other_ckpt
-# 外部强引擎 Rapfi（需先将其安装在 .external/rapfi_dist/）
-./build/alphagomoku_eval --ckpt ckpt_gomoku --games 10 --sims 128 \
-    --opponent rapfi --engine-dir .external/rapfi_dist --turn-ms 300
-# 追加一行评测结果到 CSV（便于回填历史快照）
-./build/alphagomoku_eval --ckpt ckpt_gomoku/snapshots/u300 --games 10 --sims 32 \
-    --opponent random --csv ckpt_gomoku/eval_vs_random.csv --update 300
-
-# 续训：结构从 meta.txt 读取，轮次自动从 update + 1 开始
-./build/alphagomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
-    --out ckpt_gomoku --resume ckpt_gomoku
-
-# 绘制各对手评测曲线（得分与平均对局步数）
-python tools/plot_eval.py \
-    --csv ckpt_gomoku/eval_vs_random.csv ckpt_gomoku/eval_vs_blocker.csv ckpt_gomoku/eval_vs_greedy.csv \
-    --labels "vs random" "vs blocker" "vs greedy" --out ckpt_gomoku/eval_curves.png
+ctest --test-dir build --output-on-failure   # 30 项单测
 ```
 
-Windows / Linux CUDA 启动脚本：[scripts/run_cuda.bat](scripts/run_cuda.bat)、[scripts/run_cuda_linux.sh](scripts/run_cuda_linux.sh)；停止脚本：[scripts/stop_all_linux.sh](scripts/stop_all_linux.sh)、[scripts/stop_mac.sh](scripts/stop_mac.sh)。
+运行需让动态链接器能找到 LibTorch：
 
----
-
-## 训练参数（常用）
-
-| 参数 | 默认值 | 含义 |
-| :--- | :--- | :--- |
-| `--updates` | 200 | 训练轮数 |
-| `--games` | 64 | 每轮自对弈局数（也是网络推理批宽） |
-| `--sims` | 128 | 自对弈每步 MCTS 模拟次数 |
-| `--c-puct` | 1.5 | PUCT 探索常数 |
-| `--dirichlet-alpha` / `--dirichlet-eps` | 0.3 / 0.25 | 根节点 Dirichlet 噪声 |
-| `--temp-moves` | 12 | 前 N 步温度 1 采样，之后贪心 |
-| `--mb` | 256 | 训练 minibatch 大小 |
-| `--steps` | 0 | 每轮梯度步数；0 = `ceil(新样本数 * epochs / mb)` |
-| `--epochs` | 1 | `--steps 0` 时的样本遍历倍率 |
-| `--lr` / `--weight-decay` | 1e-3 / 1e-4 | Adam 参数 |
-| `--value-coef` / `--grad-clip` | 1.0 / 5.0 | 价值损失权重 / 梯度裁剪范数 |
-| `--buffer` | 100000 | 回放池容量（默认样本约 110 MB 内存） |
-| `--channels` / `--blocks` / `--value-hidden` | 64 / 4 / 128 | 网络结构 |
-| `--no-augment` | 关 | 关闭随机 D4 对称增强 |
-| `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 32 | 周期竞技场评测（0 关闭） |
-| `--eval-opponents` | `random,blocker,greedy` | 逗号分隔的评测对手列表，每个对手单独写 `eval_vs_<name>.csv` |
-| `--pool-size` / `--archive-size` | 16 / 16 | 历史对手池：recent 滚动快照数 / 几何归档快照数 |
-| `--pool-every` | 20 | 每 N 轮把当前网络加入历史池（0 关闭，需配合 `--historical-prob`） |
-| `--historical-prob` | 0.2 | 每局自对弈中有多少比例对局让一个座位对战池中冻结快照 |
-| `--external-eval-every` | 0（关闭） | 每 N 轮对 Rapfi 评测一次（例如 100，低频评估；0 关闭） |
-| `--external-eval-games` / `--external-eval-sims` | 10 / 96 | 对外部引擎评测局数 / 我方 MCTS 模拟次数 |
-| `--external-eval-turn-ms` | 300 | 外部引擎每步思考时间（毫秒，1 线程） |
-| `--external-engine-dir` / `--external-engine-exe` | `.external/rapfi_dist` / `pbrain-rapfi` | Rapfi 可执行文件与配置/权重所在目录 |
-| `--snapshot-every` | 0 | 每 N 轮保存 `<out>/snapshots/u<update>/` |
-| `--backend` / `--torch-threads` | cpu / 1 | `cpu`、`cuda`、`mps`；PyTorch 算子线程数 |
-| `--seed` | 1 | 随机种子 |
-| `--max-plies` | 225 | 超过该步数按和棋处理（便于冒烟测试） |
-
-`--resume <dir>` 从 `<dir>/meta.txt` 恢复网络结构、轮次与历史池（`hist_pool/`），并从 `update + 1` 继续。回放池与 Adam 动量不持久化，续训后重新累积。训练默认**不会自动停止**，会持续自对弈直到达到 `--updates` 或手动终止。
-
----
-
-## 产物
-
-- `<out>/model.pt` — 当前最新轮次网络权重
-- `<out>/meta.txt` — `update`、`channels`、`blocks`、`value_hidden`、`sims`、`seed`
-- `<out>/eval_vs_<anchor>.csv` — 各评测对手一行：`update,games,wins,draws,losses,score,avg_plies`（`random` / `blocker` / `greedy` / `rapfi`）
-- `<out>/hist_pool/` — 历史对手池快照（`pool_meta.txt` + `recent_*.pt` / `archive_*.pt`），随续训恢复
-- `<out>/eval_curves.png` — 由 `tools/plot_eval.py` / `scripts/auto_plot.sh` 渲染的得分与平均步数曲线
-- `--snapshot-every > 0` 时的 `<out>/snapshots/u<N>/model.pt` 与 `meta.txt`
-
-`score = (wins + 0.5 * draws) / games`。竞技场中偶数局神经网络执黑、奇数局执白，建议 `--games` 取偶数以保证黑白平衡。
-
----
-
-## 目录结构
-
-```
-src/gomoku/      棋盘规则、特征/对称变换、内置对手（随机、贪心）
-src/algo/        批处理 PUCT MCTS、自对弈/历史池联赛、竞技场、Rapfi 外部引擎协议桥、回放池
-src/torch_nn/    残差策略价值网络、神经评估器、训练器、检查点
-src/train_main.cpp   alphagomoku_train 入口
-src/eval_main.cpp    alphagomoku_eval 入口
-tests/           gtest 测试（board、features、mcts、model）
-tools/           plot_eval.py（多 CSV 曲线绘制，支持去重与自动标签）
-scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本、auto_plot.sh
+```bash
+export DYLD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.dirname(torch.__file__),'lib'))"):$DYLD_LIBRARY_PATH   # macOS
+export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.dirname(torch.__file__),'lib'))"):$LD_LIBRARY_PATH     # Linux
 ```
 
----
+## 训练
 
-## 工作原理
+```bash
+./build/alphagomoku_train \
+    --backend cpu --threads 2 --torch-threads 1 \
+    --updates 1000000 \
+    --channels 64 --blocks 4 --value-hidden 128 \
+    --games 32 --epochs 1 --mb 2048 --lr 1.1e-4 \
+    --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
+    --oracle-reward --oracle-coef 0.2 \
+    --pool-size 16 --archive-size 16 --pool-every 20 \
+    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
+    --out ckpt_ppo64 \
+    --eval-every 50 --eval-games 100 \
+    --external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 \
+    --external-engine-dir .external/rapfi_dist --external-engine-exe pbrain-rapfi \
+    --snapshot-every 50 --seed 1
+```
 
-1. **自对弈 / 联赛**：`--games` 盘棋同步推进，每局按 `--historical-prob` 决定是否让其中一个座位由历史池中的冻结快照执子（70% 取 recent 滚动池、30% 取 archive 归档；纯自对弈时双方都是当前网络）。每一步所有活跃棋局各自执行 `--sims` 次 PUCT 模拟，叶子按所需网络分组批处理前向。当前网络座位使用温度采样并记录训练样本（策略目标为根节点访问次数归一化，混入 Dirichlet 噪声）；历史快照座位贪心落子且不产生训练样本。每 `--pool-every` 轮把当前网络加入 recent 池，并在 2 的幂次/每 100 轮加入几何 archive。
-2. **学习**：样本进入回放池，每轮随机抽取 minibatch 并随机做对称增强，最小化策略交叉熵（对访问次数分布）与 `--value-coef` × 价值 MSE（对最终胜负：从每个局面行棋方视角 +1 胜 / -1 负 / 0 和）。
-3. **评测**：每 `--eval-every` 轮让当前网络与 `--eval-opponents` 中的各基线（`random` / `blocker` / `greedy`）进行黑白互换的批处理 MCTS 对局；每 `--external-eval-every` 轮额外与外部 Rapfi 引擎对弈少量局（通过 Piskvork 协议子进程，默认每步 300ms），写入 `eval_vs_rapfi.csv`。`scripts/auto_plot.sh` 监听这些 CSV，有新数据就重画 `eval_curves.png`，训练进程结束后退出。
+CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（脚本配方参考兄弟项目）；GPU 只加速学习/推理，训练算法与 CPU 完全一致。注意 `--updates` 是最终轮次编号（续训时从 `meta.txt` 的 update + 1 继续）。
 
----
+续训只需重复同一命令并加 `--resume ckpt_ppo64`（历史池、优化器、轮次自动恢复）；`--resume` 目录中需有 `actor.pt/critic.pt/opt.pt/meta.txt`。
+
+## 独立评测
+
+```bash
+# 对规则 Agent（贪心 argmax，无 MCTS）
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy
+# 对另一检查点
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent ckpt --opp-ckpt other_ckpt
+# 对外部 Rapfi（需安装于 .external/rapfi_dist/）
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 30 --opponent rapfi \
+    --engine-dir .external/rapfi_dist --turn-ms 300
+# 追加到 CSV（格式与自动评测一致）
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy \
+    --csv ckpt_ppo64/eval_manual.csv --update 999
+```
+
+## 与兄弟项目 PerfectPaoCPP 对齐的训练细节
+
+| 项目 | 实现 |
+|---|---|
+| 学习算法 | On-policy PPO Actor-Critic（独立 Actor/Critic + 独立 Adam） |
+| GAE | `gamma=1.0`, `lambda=0.95`，按座位轨迹流链式回溯，全局优势归一化 |
+| PPO | `clip=0.2`，`ent=0.03`（恒定），`epochs=2/1`，`mb=2048`，`target-kl=0.03`，KL 早停阈值 `1.5×target_kl`，actor/critic 梯度裁剪 `0.5/5.0`，`vf_coef=0.5` |
+| lr | 恒定常数（默认 `3e-4`，本地长时间配方 `1.1e-4`），无余弦退火/无课程开关 |
+| 历史对手池 | recent 滚动池 + 几何归档 archive（每 `--pool-every` 轮保存 Actor 快照；70%/30% 采样；默认 `20%/15%/0%` 历史/规则/搜索对手） |
+| Oracle 密集奖励 | 完美信息“距离成五最少空位”差分优势奖励，系数恒定 `0.2` |
+| 评测 | 周期异步评测（规则 Agent 贪心 argmax、无搜索）；低频对外部强引擎评测；保存评测快照并追加 CSV |
+| 检查点 | `actor.pt` / `critic.pt` / `opt.pt` / `meta.txt` / `hist_pool/`；续训恢复优化器与历史池 |
+| 与兄弟项目不同之处 | 仅有模型结构（15×15 残差 CNN Actor/Critic）与棋局（五子棋规则/特征/距离成五 oracle）；以及本地 CPU 因 64×4 CNN 较重而将 `--games` 从 256 缩到 32（算法/超参不变） |
+
+### 主要参数
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--updates` | 100000 | 最终轮次编号（绝对值）；续训从 meta.update+1 开始 |
+| `--start-update` | 1 | 显式指定起始轮次（覆盖 meta） |
+| `--games` | 768 | 每次 rollout 生成的棋局数 |
+| `--threads` | CPU 逻辑核数(1..16) | rollout 并发线程数 |
+| `--torch-threads` | 1 | LibTorch 算子线程数（配合 `OMP_NUM_THREADS=1`） |
+| `--channels` / `--blocks` / `--value-hidden` | 64 / 4 / 128 | Actor/Critic 残差 CNN 配置 |
+| `--epochs` / `--mb` | 2 / 2048 | PPO 每轮 epoch 数与 minibatch 大小 |
+| `--lr` / `--clip` / `--ent` | 3e-4 / 0.2 / 0.03 | PPO 恒定超参 |
+| `--gamma` / `--lambda` / `--target-kl` | 1.0 / 0.95 / 0.03 | GAE 与 KL 早停 |
+| `--oracle-reward` / `--no-oracle-reward` / `--oracle-coef` | 开 / — / 0.2 | 完美信息 oracle 差分密集奖励 |
+| `--pool-size` / `--archive-size` / `--pool-every` | 16 / 16 / 20 | 历史对手池规模与快照频率 |
+| `--historical-prob` / `--rule-opponent-prob` / `--search-opp-prob` | 0.2 / 0.15 / 0.0 | 联赛对手概率（搜索对手即 MCTS 座位，对应 PIMC） |
+| `--search-opp-sims` | 60 | 可选 MCTS 搜索对手每题模拟次数 |
+| `--seed` / `--out` / `--resume` | 1 / ckpt_long / 空 | 随机种子、输出目录、续训目录 |
+| `--snapshot-every` | 50 | 每 N 轮保存完整检查点（默认 50） |
+| `--eval-every` / `--eval-games` | 200 / 100 | 对 greedy 规则 Agent 的评测频率/局数（`--eval-sync` 可改同步） |
+| `--eval-csv` / `--eval-save-dir` / `--eval-max-snapshots` | 自动 | 评测 CSV、快照目录及历史快照保留数（0 不清理） |
+| `--external-eval-every` / `--external-eval-games` / `--external-eval-turn-ms` | 500 / 30 / 300 | 对 Rapfi 的低频评测设置（0 关闭） |
+| `--external-engine-dir` / `--external-engine-exe` | `.external/rapfi_dist` / `pbrain-rapfi` | Rapfi 可执行文件/配置/权重目录与名字 |
+| `--backend` | cpu | `cpu` / `cuda` / `mps`（仅 Apple Silicon） |
+
+## 外部强力模型：Rapfi
+
+- [Rapfi](https://github.com/dotb1ue/rapfi) 是 Gomocup 冠军级开源五子棋引擎（GPL v3），使用 Alpha-Beta + NNUE 网络权重；权重来自 [rapfi-networks](https://github.com/dotb1ue/rapfi-networks)（CC0）。
+- 本项目通过 Piskvork 协议子进程与其对弈（[external_engine.cpp](src/algo/external_engine.cpp)），只用于**低频评估**，不参与训练、也不随仓库分发。安装位置为 `.external/rapfi_dist/`（已加入 `.gitignore`）：`pbrain-rapfi`、`config.toml`（`coord_conversion_mode = "none"`）及网络权重。
+- 若未安装可设置 `--external-eval-every 0`；内置 `greedy` 规则 Agent 评测仍可正常工作。
+
+## 训练循环
+
+1. **Rollout**：`--games` 盘棋在各 rollout 线程中同步推进；当前 Actor 批量采样落子（记录 obs/action/logp/旧 Critic 价值），规则 Agent 直接走子，历史快照按快照分组批处理，搜索对手走 MCTS。按座位记录样本，并累加 oracle 差分奖励。
+2. **GAE / PPO 更新**：合并两座位样本 → 按 `(game,seat)` 链式计算 GAE → 优势归一化 → `--epochs` 轮随机 minibatch PPO（Actor surrogate + entropy；Critic MSE；KL 早停）。
+3. **同步权重**：将 learner 的 Actor/Critic 参数与 BatchNorm buffer 同步到 CPU rollout 副本。
+4. **历史池**：每 `--pool-every` 轮保存当前 Actor 快照到 recent/archive。
+5. **检查点与评测**：每 `--snapshot-every` 轮保存完整检查点；周期异步评测规则 Agent（贪心 argmax）与低频 Rapfi 评测，保存评测快照并写 CSV。
+
+## 输出文件
+
+- `<out>/actor.pt`、`<out>/critic.pt`、`<out>/opt.pt` — PPO Actor/Critic/优化器检查点
+- `<out>/meta.txt` — `update / seed / lr / ent / oracle_reward / oracle_coef / channels / blocks / value_hidden`
+- `<out>/hist_pool/` — `pool_meta.txt` + `recent_*_actor.pt` / `archive_*_actor.pt`
+- `<out>/eval_vs_greedy.csv`、`<out>/eval_vs_rapfi.csv` — 评测记录（`update,minutes,timestamp,label,games,wins,draws,losses,score,avg_plies`）
+- `<out>/eval_snapshots/u<N>/actor.pt` — 评测快照
+- `<out>/eval_curves.png` — 由 `tools/plot_eval.py` / `scripts/auto_plot.sh` 渲染的曲线
+
+## 文件结构
+
+```
+src/
+  gomoku/        规则与特征、内置规则 Agent（greedy / blocker / random）
+  algo/          批处理 MCTS、PPO rollout/GAE、Actor 评测、Rapfi 协议桥；
+                 另保留旧 AlphaZero selfplay/arena/replay 供 MCTS 搜索对手与单测使用
+  torch_nn/      PPO Actor/Critic、PPO learner、tensor bridge、评测/检查点；
+                 另保留旧 GomokuNet/trainer 供 MCTS 搜索对手与单测使用
+  train_main.cpp PPO 训练主循环（对齐 PerfectPaoCPP）
+  eval_main.cpp  PPO Actor 独立评测入口
+tests/           gtest 单测（棋盘/特征/MCTS/PPO 等 30 项）
+tools/           plot_eval.py（CSV → PNG 曲线）
+scripts/         run_cuda_linux.sh / run_cuda.bat / run_cpu_mac.sh / auto_plot.sh / stop 脚本
+.github/workflows/ci.yml  Linux/macOS/Windows 构建、测试与 PPO 冒烟
+```
 
 ## 小贴士
 
-- **提升棋力**：提高 `--sims`（64 → 200 → 400），增加轮数和每轮局数。由于 `--games` 同时是推理批宽，增大局数能更充分利用 CPU/GPU。
-- **GPU**：`--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512`（见 `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`）。
-- **64×4 + sims128 持续训练（历史池联赛 + 低频 Rapfi 评估）**（GPU 机器加 `--backend cuda`；因 32×2 权重形状不兼容，需要全新输出目录或同架构续训）：
-  ```bash
-  ./build/alphagomoku_train --updates 1000000 \
-      --channels 64 --blocks 4 --value-hidden 128 \
-      --games 12 --sims 128 --mb 128 --epochs 2 \
-      --out ckpt_gomoku64 \
-      --pool-size 16 --archive-size 16 --pool-every 10 --historical-prob 0.20 \
-      --eval-every 50 --eval-games 10 --eval-sims 96 --eval-opponents greedy \
-      --external-eval-every 100 --external-eval-games 10 --external-eval-sims 128 \
-      --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist \
-      --snapshot-every 20
-  ```
-  CUDA 上可把 `--games 128 --mb 512 --torch-threads 1` 放大。训练不会自动停止，会一直自对弈并周期性更新历史池、低频对 Rapfi 评估。Rapfi 为 GPL v3 外部引擎（权重 CC0），不随仓库分发；若未安装可把 `--external-eval-every` 设为 0。
-- **CPU**：`--torch-threads` 保持 1–2；批处理自对弈已在多局之间摊薄网络开销。轻量 CPU 配方（`--channels 32 --blocks 2 --value-hidden 64 --games 12 --sims 32 --eval-sims 16`，见 `scripts/run_cpu_mac.sh`）单轮速度约为默认 64×4 的 10 倍。
-- **冒烟 / CI**：`--channels 16 --blocks 1 --value-hidden 16 --max-plies 20 --sims 6` 在 CPU 上单轮远低于 1 秒。
-
----
-
-## 参考文献
-
-1. Silver, D. et al. *Mastering the game of Go without human knowledge*. Nature, 2017（AlphaZero）。
-2. junxiaosong/AlphaZero_Gomoku — 五子棋 AlphaZero 参考实现。
-3. [PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP) / PerfectDouCPP — 本项目沿用的 C++20 + LibTorch 训练工程结构。
-4. 无禁手五子棋规则：15×15 棋盘，黑先，横竖斜连续五子及以上获胜。
+- **本地 CPU 64×4**：残差 CNN 64×4 在双核 CPU 上学习阶段较慢；本地配方采用 `--threads 2 --torch-threads 1 --games 32 --epochs 1 --lr 1.1e-4 --snapshot-every 50`，并设置 `OMP_NUM_THREADS=1`，用 `scripts/auto_plot.sh ckpt_ppo64` 自动刷新曲线。
+- **GPU**：换 `--backend cuda` 后可把 `--threads 16 --games 768 --mb 2048` 放大（与兄弟项目 bat/README 配方一致）；其余训练细节不变。
+- **不兼容旧 AlphaZero 检查点**：`ckpt_gomoku64` 中的 `model.pt` 是旧 AlphaZero 单网络格式，不能作为 PPO 的 `actor.pt/critic.pt` 续训；PPO 使用新的输出目录。
+- **外部 Rapfi**：`eval_vs_rapfi.csv` 初始几批评测分数大概率接近 0（Rapfi 即使每步 300ms 也很强），随着 PPO 训练后期再看趋势。

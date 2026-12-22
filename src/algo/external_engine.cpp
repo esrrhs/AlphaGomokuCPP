@@ -247,8 +247,9 @@ public:
 
 }  // namespace
 
-ArenaResult playAgainstExternal(Evaluator& neural, int games, const ExternalMatchConfig& cfg,
-                                std::mt19937_64& rng) {
+ArenaResult playAgainstExternalWithPolicy(
+    const std::function<int(const gomoku::Board&)>& chooseMove, int games,
+    const ExternalMatchConfig& cfg, std::mt19937_64& rng) {
     if (games <= 0) throw std::runtime_error("games must be positive");
     PiskvorkProcess engine(cfg.engineDir, cfg.engineExe, cfg.turnMs);
     if (cfg.turnMs > 0) engine.setTurnMs(cfg.turnMs);
@@ -266,13 +267,9 @@ ArenaResult playAgainstExternal(Evaluator& neural, int games, const ExternalMatc
         while (!board.isTerminal() && board.moveCount() < cfg.maxPlies) {
             int move = -1;
             if (board.toMove() == neuralColor) {
-                MCTS mcts(cfg.neuralMcts);
-                mcts.reset(board, &rng);
-                mcts.search(neural);
-                move = mcts.bestMove();
-                if (move < 0) move = mcts.sampleMove(0.0f, rng);
+                move = chooseMove(board);
                 if (move >= 0 && !board.isLegal(move)) {
-                    throw std::runtime_error("neural MCTS produced an illegal move");
+                    throw std::runtime_error("policy produced an illegal move");
                 }
             } else {
                 move = board.moveCount() == 0 ? engine.beginGame()
@@ -287,7 +284,8 @@ ArenaResult playAgainstExternal(Evaluator& neural, int games, const ExternalMatc
         }
 
         totalPlies += board.moveCount();
-        const gomoku::GameResult res = board.isTerminal() ? board.result() : gomoku::GameResult::Draw;
+        const gomoku::GameResult res =
+            board.isTerminal() ? board.result() : gomoku::GameResult::Draw;
         const gomoku::Cell winner = gomoku::winnerCell(res);
         if (winner == gomoku::kEmpty) {
             ++result.draws;
@@ -303,6 +301,19 @@ ArenaResult playAgainstExternal(Evaluator& neural, int games, const ExternalMatc
         static_cast<float>(games);
     result.avgPlies = static_cast<float>(totalPlies) / static_cast<float>(games);
     return result;
+}
+
+ArenaResult playAgainstExternal(Evaluator& neural, int games, const ExternalMatchConfig& cfg,
+                                std::mt19937_64& rng) {
+    auto moveFn = [&](const gomoku::Board& board) {
+        MCTS mcts(cfg.neuralMcts);
+        mcts.reset(board, &rng);
+        mcts.search(neural);
+        int move = mcts.bestMove();
+        if (move < 0) move = mcts.sampleMove(0.0f, rng);
+        return move;
+    };
+    return playAgainstExternalWithPolicy(moveFn, games, cfg, rng);
 }
 
 }  // namespace algo

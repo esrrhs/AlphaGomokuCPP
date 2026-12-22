@@ -1,37 +1,39 @@
 #!/bin/bash
-# AlphaGomokuCPP - GPU launch script (Linux + NVIDIA/CUDA).
-# Auto-resumes from ckpt_gomoku when meta.txt exists.
-set -e
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT_DIR"
-mkdir -p logs ckpt_gomoku
+# GPU recipe (Linux): PPO Actor-Critic, aligned with the sibling PerfectPaoCPP
+# CUDA recipe (16 rollout threads, 768 games, mb 2048, fixed lr, KL early stop).
+set -u
+cd "$(dirname "$0")/.."
+mkdir -p logs
 
-# LibTorch CUDA runtime libs (pip torch or extracted libtorch both work)
-TORCH_LIB=$(python3 -c "import os,torch; print(os.path.join(os.path.dirname(torch.__file__), 'lib'))" 2>/dev/null || true)
-if [ -n "$TORCH_LIB" ]; then
-    export LD_LIBRARY_PATH="$TORCH_LIB:${LD_LIBRARY_PATH:-}"
-fi
+export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.dirname(torch.__file__),'lib'))"):${LD_LIBRARY_PATH:-}
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
 
+OUT_DIR=${OUT_DIR:-ckpt_ppo}
 RESUME_FLAG=""
-if [ -f ckpt_gomoku/meta.txt ]; then
-    echo "[$(date -Is)] resuming ckpt_gomoku: $(tr '\n' ' ' < ckpt_gomoku/meta.txt)"
-    RESUME_FLAG="--resume ckpt_gomoku"
+if [ -f "$OUT_DIR/meta.txt" ]; then
+    RESUME_FLAG="--resume $OUT_DIR"
 fi
 
 EXT_EVAL_FLAG=""
 if [ -f .external/rapfi_dist/pbrain-rapfi ]; then
-    EXT_EVAL_FLAG="--external-eval-every 100 --external-eval-games 10 --external-eval-sims 128 --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist"
+    EXT_EVAL_FLAG="--external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist"
 fi
 
+mkdir -p "$OUT_DIR"
 echo "[$(date -Is)] launching alphagomoku_train (cuda)"
 nohup ./build/alphagomoku_train \
-    --backend cuda --torch-threads 1 \
-    --updates 1000000 --games 128 --sims 128 --mb 512 --steps 0 \
-    --out ckpt_gomoku $RESUME_FLAG \
-    --eval-every 50 --eval-games 20 --eval-sims 64 \
-    --eval-opponents random,blocker,greedy \
-    --pool-size 16 --archive-size 16 --pool-every 20 --historical-prob 0.20 \
+    --backend cuda --threads 16 --torch-threads 1 \
+    --updates 1000000 \
+    --channels 64 --blocks 4 --value-hidden 128 \
+    --games 768 --epochs 2 --mb 2048 --lr 3e-4 \
+    --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
+    --oracle-reward --oracle-coef 0.2 \
+    --pool-size 16 --archive-size 16 --pool-every 20 \
+    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
+    --out "$OUT_DIR" $RESUME_FLAG \
+    --eval-every 50 --eval-games 100 \
     $EXT_EVAL_FLAG \
-    --snapshot-every 20 "$@" >> logs/train.log 2>&1 &
-echo $! > ckpt_gomoku/train.pid
-echo "[started] pid=$(cat ckpt_gomoku/train.pid) log=logs/train.log"
+    --snapshot-every 50 --seed 1 "$@" >> logs/train.log 2>&1 &
+echo $! > "$OUT_DIR/train.pid"
+echo "pid=$(cat "$OUT_DIR/train.pid")"

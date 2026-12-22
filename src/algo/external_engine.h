@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <random>
 #include <string>
 
@@ -25,5 +26,11 @@ struct ExternalMatchConfig {
 // started or produces an illegal move.
 ArenaResult playAgainstExternal(Evaluator& neural, int games,
                                 const ExternalMatchConfig& cfg, std::mt19937_64& rng);
+
+// Same protocol match but with an arbitrary deterministic move chooser (used
+// for PPO Actor greedy argmax evaluation, mirroring PerfectPaoCPP's PIMC eval).
+ArenaResult playAgainstExternalWithPolicy(
+    const std::function<int(const gomoku::Board&)>& chooseMove, int games,
+    const ExternalMatchConfig& cfg, std::mt19937_64& rng);
 
 }  // namespace algo

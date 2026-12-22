@@ -1,36 +1,52 @@
 #!/bin/bash
-# AlphaGomokuCPP - CPU launch script for the local Mac.
-# Auto-resumes from ckpt_gomoku when meta.txt exists; nohup + pid file.
+# Local CPU recipe: 64x4 CNN PPO, aligned with the sibling PerfectPaoCPP CPU
+# recipe (2 rollout threads + single-core learn, OMP=1, fixed lr with KL early
+# stop). Output: ckpt_ppo64/
 set -u
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT_DIR"
+cd "$(dirname "$0")/.."
 
-TORCH_LIB=$(python3 -c "import os,torch; print(os.path.join(os.path.dirname(torch.__file__),'lib'))" 2>/dev/null || true)
-if [ -z "$TORCH_LIB" ]; then
-    TORCH_LIB="$HOME/Library/Python/3.7/lib/python/site-packages/torch/lib"
-fi
-export DYLD_LIBRARY_PATH="$TORCH_LIB:${DYLD_LIBRARY_PATH:-}"
-export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$HOME/Library/Python/3.7/bin"
-mkdir -p ckpt_gomoku/logs
+export DYLD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.dirname(torch.__file__),'lib'))"):${DYLD_LIBRARY_PATH:-}
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
 
-if [ -f ckpt_gomoku/train.pid ] && kill -0 "$(cat ckpt_gomoku/train.pid)" 2>/dev/null; then
-    echo "[skip] training already running: pid=$(cat ckpt_gomoku/train.pid)"
+OUT_DIR=ckpt_ppo64
+mkdir -p "$OUT_DIR/logs"
+LOG="$OUT_DIR/logs/train_$(date +%Y%m%d_%H%M%S).log"
+echo "$LOG" > "$OUT_DIR/current_train_log.txt"
+
+if [ -f "$OUT_DIR/train.pid" ] && kill -0 "$(cat "$OUT_DIR/train.pid")" 2>/dev/null; then
+    echo "[skip] training already running: pid=$(cat "$OUT_DIR/train.pid")"
     exit 0
 fi
 
 RESUME_FLAG=""
-[ -f ckpt_gomoku/meta.txt ] && RESUME_FLAG="--resume ckpt_gomoku"
+if [ -f "$OUT_DIR/meta.txt" ]; then
+    RESUME_FLAG="--resume $OUT_DIR"
+fi
 
-# CPU-friendly recipe: 32x2 residual net, 12 games, 32 simulations per move.
-LOG="ckpt_gomoku/logs/train_$(date +%Y%m%d_%H%M%S).log"
-nohup nice -n 10 ./build/alphagomoku_train \
-    --backend cpu --torch-threads 2 \
-    --updates 300 --games 12 --sims 32 --mb 128 --steps 0 \
-    --channels 32 --blocks 2 --value-hidden 64 \
-    --out ckpt_gomoku $RESUME_FLAG \
-    --eval-every 10 --eval-games 10 --eval-sims 16 \
-    --eval-opponents random,blocker,greedy \
-    --pool-size 16 --archive-size 16 --pool-every 20 --historical-prob 0.20 \
-    --snapshot-every 20 "$@" > "$LOG" 2>&1 &
-echo $! > ckpt_gomoku/train.pid
-echo "[started] pid=$(cat ckpt_gomoku/train.pid) log=$LOG"
+EXT_EVAL_FLAG=""
+if [ -f .external/rapfi_dist/pbrain-rapfi ]; then
+    EXT_EVAL_FLAG="--external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist"
+fi
+
+nice -n 10 ./build/alphagomoku_train \
+    --backend cpu --threads 2 --torch-threads 1 \
+    --updates 1000000 \
+    --channels 64 --blocks 4 --value-hidden 128 \
+    --games 32 --epochs 1 --mb 2048 --lr 1.1e-4 \
+    --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
+    --oracle-reward --oracle-coef 0.2 \
+    --pool-size 16 --archive-size 16 --pool-every 20 \
+    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
+    --out "$OUT_DIR" $RESUME_FLAG \
+    --eval-every 50 --eval-games 100 \
+    $EXT_EVAL_FLAG \
+    --snapshot-every 50 --seed 1 "$@" >> "$LOG" 2>&1 &
+TPID=$!
+echo "$TPID" > "$OUT_DIR/train.pid"
+echo "started pid=$TPID log=$LOG"
+
+nice -n 10 ./scripts/auto_plot.sh "$OUT_DIR" >> "$OUT_DIR/logs/auto_plot.log" 2>&1 &
+wait "$TPID"
+STATUS=$?
+exit "$STATUS"
