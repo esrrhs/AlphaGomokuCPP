@@ -24,6 +24,7 @@ nohup ./build/perfectgomoku_train \
     --updates 400 --games 128 --sims 128 --mb 512 --steps 0 \
     --out ckpt_gomoku $RESUME_FLAG \
     --eval-every 10 --eval-games 20 --eval-sims 64 \
+    --eval-opponents random,blocker,greedy \
     --snapshot-every 20 "$@" >> logs/train.log 2>&1 &
 echo $! > ckpt_gomoku/train.pid
 echo "[started] pid=$(cat ckpt_gomoku/train.pid) log=logs/train.log"

@@ -268,4 +268,8 @@ TEST(MCTSTest, ArenaColorSwappedMatches) {
     const auto vsRandom = arena.play(eval, nullptr, algo::OpponentKind::Random, rng);
     EXPECT_EQ(vsRandom.games, 2);
     EXPECT_EQ(vsRandom.wins + vsRandom.draws + vsRandom.losses, 2);
+
+    const auto vsBlocker = arena.play(eval, nullptr, algo::OpponentKind::Blocker, rng);
+    EXPECT_EQ(vsBlocker.games, 2);
+    EXPECT_EQ(vsBlocker.wins + vsBlocker.draws + vsBlocker.losses, 2);
 }

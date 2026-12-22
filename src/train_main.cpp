@@ -61,9 +61,8 @@ struct Args {
     int torchThreads = 1;
     int evalEvery = 10;
     int evalGames = 10;
-    int evalSims = 64;
-    std::string evalOpponent = "greedy";
-    std::string evalCsv;
+    int evalSims = 32;
+    std::string evalOpponents = "random,blocker,greedy";
     int snapshotEvery = 0;
     bool augment = true;
 };
@@ -117,8 +116,7 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.evalEvery = argInt("--eval-every", a.evalEvery);
     a.evalGames = argInt("--eval-games", a.evalGames);
     a.evalSims = argInt("--eval-sims", a.evalSims);
-    a.evalOpponent = argStr("--eval-opponent", a.evalOpponent);
-    a.evalCsv = argStr("--eval-csv", a.evalCsv);
+    a.evalOpponents = argStr("--eval-opponents", a.evalOpponents);
     a.snapshotEvery = argInt("--snapshot-every", a.snapshotEvery);
     if (hasFlag("--no-augment")) a.augment = false;
 }
@@ -136,6 +134,53 @@ void appendEvalCsv(const std::string& path, int update, const algo::ArenaResult&
       << res.avgPlies << "\n";
 }
 
+struct EvalOpponent {
+    std::string name;
+    algo::OpponentKind kind;
+    std::string csvPath;
+};
+
+std::string trim(const std::string& s) {
+    const auto begin = s.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) return "";
+    const auto end = s.find_last_not_of(" \t\r\n");
+    return s.substr(begin, end - begin + 1);
+}
+
+// Parses a comma-separated opponent list such as "random,greedy".
+bool parseEvalOpponents(const std::string& spec, const std::string& outDir,
+                        std::vector<EvalOpponent>& out) {
+    out.clear();
+    size_t start = 0;
+    while (start <= spec.size()) {
+        const size_t comma = spec.find(',', start);
+        const std::string token =
+            trim(spec.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+        if (!token.empty()) {
+            algo::OpponentKind kind;
+            if (token == "random") {
+                kind = algo::OpponentKind::Random;
+            } else if (token == "blocker") {
+                kind = algo::OpponentKind::Blocker;
+            } else if (token == "greedy") {
+                kind = algo::OpponentKind::Greedy;
+            } else {
+                std::cerr << "unknown eval opponent: " << token
+                          << " (supported: random, blocker, greedy)" << std::endl;
+                return false;
+            }
+            EvalOpponent e;
+            e.name = token;
+            e.kind = kind;
+            e.csvPath = outDir + "/eval_vs_" + token + ".csv";
+            out.push_back(e);
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return !out.empty();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -147,7 +192,6 @@ int main(int argc, char** argv) {
         torch::Device device(a.backend);
 
         std::filesystem::create_directories(a.out);
-        const std::string evalCsv = a.evalCsv.empty() ? (a.out + "/eval.csv") : a.evalCsv;
 
         torch_nn::ModelConfig mcfg;
         mcfg.channels = a.channels;
@@ -178,11 +222,9 @@ int main(int argc, char** argv) {
         }
         net->to(device);
 
-        algo::OpponentKind evalKind = algo::OpponentKind::Greedy;
-        if (a.evalOpponent == "random") {
-            evalKind = algo::OpponentKind::Random;
-        } else if (a.evalOpponent != "greedy") {
-            std::cerr << "unknown --eval-opponent: " << a.evalOpponent << std::endl;
+        std::vector<EvalOpponent> evalOpponents;
+        if (a.evalEvery > 0 &&
+            !parseEvalOpponents(a.evalOpponents, a.out, evalOpponents)) {
             return 1;
         }
 
@@ -215,11 +257,11 @@ int main(int argc, char** argv) {
 
         algo::ReplayBuffer buffer(a.bufferSize);
 
-        if (a.evalEvery > 0) {
-            const bool hasData =
-                std::filesystem::exists(evalCsv) && std::filesystem::file_size(evalCsv) > 0;
+        for (const auto& opp : evalOpponents) {
+            const bool hasData = std::filesystem::exists(opp.csvPath) &&
+                                 std::filesystem::file_size(opp.csvPath) > 0;
             if (!hasData) {
-                std::ofstream f(evalCsv);
+                std::ofstream f(opp.csvPath);
                 f << "update,games,wins,draws,losses,score,avg_plies\n";
             }
         }
@@ -268,19 +310,22 @@ int main(int argc, char** argv) {
                       << fmt(newPositions / std::max(secs, 1e-6), 0) << " pos/s)" << std::endl;
 
             if (a.evalEvery > 0 && (update % a.evalEvery == 0 || update == lastUpdate)) {
-                algo::ArenaConfig acfg;
-                acfg.games = a.evalGames;
-                acfg.maxPlies = a.maxPlies;
-                acfg.neuralMcts.simulations = a.evalSims;
-                acfg.neuralMcts.cPuct = a.cPuct;
-                acfg.neuralMcts.addRootNoise = false;
-                algo::Arena arena(acfg);
-                const auto res = arena.play(neural, nullptr, evalKind, rng);
-                appendEvalCsv(evalCsv, update, res);
-                std::cout << "    [eval u" << update << "] vs " << a.evalOpponent
-                          << " games=" << res.games << " W/D/L=" << res.wins << "/" << res.draws
-                          << "/" << res.losses << " score=" << fmt(res.score, 3)
-                          << " avg_plies=" << fmt(res.avgPlies, 1) << std::endl;
+                for (const auto& opp : evalOpponents) {
+                    algo::ArenaConfig acfg;
+                    acfg.games = a.evalGames;
+                    acfg.maxPlies = a.maxPlies;
+                    acfg.neuralMcts.simulations = a.evalSims;
+                    acfg.neuralMcts.cPuct = a.cPuct;
+                    acfg.neuralMcts.addRootNoise = false;
+                    algo::Arena arena(acfg);
+                    const auto res = arena.play(neural, nullptr, opp.kind, rng);
+                    appendEvalCsv(opp.csvPath, update, res);
+                    std::cout << "    [eval u" << update << "] vs " << opp.name
+                              << " games=" << res.games << " W/D/L=" << res.wins << "/"
+                              << res.draws << "/" << res.losses
+                              << " score=" << fmt(res.score, 3)
+                              << " avg_plies=" << fmt(res.avgPlies, 1) << std::endl;
+                }
             }
 
             if (a.snapshotEvery > 0 && update % a.snapshotEvery == 0) {

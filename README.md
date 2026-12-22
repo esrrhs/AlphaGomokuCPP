@@ -20,8 +20,8 @@ No pre-trained weights are shipped; train your own `ckpt_gomoku/model.pt`.
 - **Search** ([mcts.h](src/algo/mcts.h)): two-phase batched PUCT MCTS. Every game in a batch advances in lockstep, and all leaf positions are merged into a **single network forward pass** per simulation. Includes root Dirichlet noise, temperature schedule, visit-count policy targets, and negamax value backup with terminal detection.
 - **Network** ([model.h](src/torch_nn/model.h)): residual CNN with a policy head (225 logits) and a value head (tanh). Configurable `--channels`, `--blocks`, `--value-hidden`; default is 64 channels / 4 blocks / 128 value hidden.
 - **Training** ([trainer.h](src/torch_nn/trainer.h)): self-play → ring replay buffer → cross-entropy on MCTS visit policy + MSE on final outcome; Adam with weight decay; gradient clipping; auto or fixed gradient steps per update.
-- **Evaluation** ([arena.h](src/algo/arena.h)): color-swapped matches against built-in **greedy** pattern agent or **random** agent, or against another checkpoint (`--opponent ckpt --opp-ckpt ...`), using batched MCTS for both neural sides.
-- **Checkpoints**: `model.pt` + `meta.txt` (update, architecture, sims, seed); `--resume` restores architecture and continues at the next update; optional snapshots; CSV logging with a plotting script.
+- **Evaluation** ([arena.h](src/algo/arena.h)): a three-rung baseline ladder — **random**, **blocker** (takes immediate wins / blocks immediate fives, otherwise random), and **greedy** (window pattern scoring) — plus checkpoint-vs-checkpoint matches (`--opponent ckpt --opp-ckpt ...`), all color-swapped with batched MCTS. Periodic evaluation runs every `--eval-every` updates and appends one CSV per opponent (`eval_vs_random.csv`, `eval_vs_blocker.csv`, `eval_vs_greedy.csv`), which `tools/plot_eval.py` / `scripts/auto_plot.sh` render into curves.
+- **Checkpoints**: `model.pt` + `meta.txt` (update, architecture, sims, seed); `--resume` restores architecture and continues at the next update; optional snapshots; CSV logging + auto-refreshed curve image during training.
 - **Tests & CI**: 25 gtest cases covering rules, features, MCTS/self-play/arena and the network/trainer; GitHub Actions on Linux/macOS/Windows including an end-to-end training/eval/resume smoke test.
 
 ---
@@ -35,23 +35,33 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure        # 25 tests
 
-# CPU-friendly starter run (or scripts/run_cpu_mac.sh)
+# Starter run (or scripts/run_cpu_mac.sh for a lighter CPU recipe)
 ./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
     --out ckpt_gomoku \
-    --eval-every 10 --eval-games 10 --eval-sims 32 --snapshot-every 20
+    --eval-every 10 --eval-games 10 --eval-sims 32 \
+    --eval-opponents random,blocker,greedy --snapshot-every 20
+
+# Keep eval_curves.png updated while training runs (optional)
+./scripts/auto_plot.sh ckpt_gomoku &
 
 # Evaluate the checkpoint (even --games gives balanced colors)
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
 ./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent blocker
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
 ./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
     --opponent ckpt --opp-ckpt some_other_ckpt
+# Append one evaluation row to a CSV (handy for backfilling snapshots)
+./build/perfectgomoku_eval --ckpt ckpt_gomoku/snapshots/u300 --games 10 --sims 32 \
+    --opponent random --csv ckpt_gomoku/eval_vs_random.csv --update 300
 
 # Resume: architecture comes from meta.txt, training continues at update + 1
 ./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
     --out ckpt_gomoku --resume ckpt_gomoku
 
-# Plot eval.csv (score and average game length)
-python tools/plot_eval.py --csv ckpt_gomoku/eval.csv --out ckpt_gomoku/eval_curve.png
+# Plot the per-anchor evaluation curves (score and average game length)
+python tools/plot_eval.py \
+    --csv ckpt_gomoku/eval_vs_random.csv ckpt_gomoku/eval_vs_blocker.csv ckpt_gomoku/eval_vs_greedy.csv \
+    --labels "vs random" "vs blocker" "vs greedy" --out ckpt_gomoku/eval_curves.png
 ```
 
 Windows / Linux CUDA recipes: [scripts/run_cuda.bat](scripts/run_cuda.bat), [scripts/run_cuda_linux.sh](scripts/run_cuda_linux.sh), stop with [scripts/stop_all_linux.sh](scripts/stop_all_linux.sh) / [scripts/stop_mac.sh](scripts/stop_mac.sh).
@@ -76,8 +86,8 @@ Windows / Linux CUDA recipes: [scripts/run_cuda.bat](scripts/run_cuda.bat), [scr
 | `--buffer` | 100000 | Replay capacity (≈110 MB RAM at default sample size) |
 | `--channels` / `--blocks` / `--value-hidden` | 64 / 4 / 128 | Network architecture |
 | `--no-augment` | off | Disable random D4 symmetry augmentation |
-| `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 64 | Periodic arena evaluation (0 disables) |
-| `--eval-opponent` | greedy | `greedy` or `random` |
+| `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 32 | Periodic arena evaluation (0 disables) |
+| `--eval-opponents` | `random,blocker,greedy` | Comma-separated anchor list; each gets its own `eval_vs_<name>.csv` |
 | `--snapshot-every` | 0 | Save `<out>/snapshots/u<update>/` every N updates |
 | `--backend` / `--torch-threads` | cpu / 1 | `cpu`, `cuda`, `mps`; PyTorch intra-op threads |
 | `--seed` | 1 | RNG seed |
@@ -91,7 +101,8 @@ Windows / Linux CUDA recipes: [scripts/run_cuda.bat](scripts/run_cuda.bat), [scr
 
 - `<out>/model.pt` — network weights (latest update)
 - `<out>/meta.txt` — `update`, `channels`, `blocks`, `value_hidden`, `sims`, `seed`
-- `<out>/eval.csv` — `update,games,wins,draws,losses,score,avg_plies`
+- `<out>/eval_vs_<anchor>.csv` — `update,games,wins,draws,losses,score,avg_plies` per evaluation anchor (`random`, `blocker`, `greedy`)
+- `<out>/eval_curves.png` — score + average game length curves rendered by `tools/plot_eval.py` / `scripts/auto_plot.sh`
 - `<out>/snapshots/u<N>/model.pt` + `meta.txt` when `--snapshot-every > 0`
 
 `score = (wins + 0.5 * draws) / games`. In the arena, even-indexed games give the neural side Black and odd-indexed games White; use an even `--games` for color balance.
@@ -107,8 +118,8 @@ src/torch_nn/    residual policy+value network, neural evaluator, trainer, check
 src/train_main.cpp   perfectgomoku_train entry point
 src/eval_main.cpp    perfectgomoku_eval entry point
 tests/           gtest suites (board, features, mcts, model)
-tools/           plot_eval.py
-scripts/         CPU macOS / CUDA Linux / CUDA Windows launch and stop scripts
+tools/           plot_eval.py (multi-CSV curve renderer with dedup + auto labels)
+scripts/         CPU macOS / CUDA Linux / CUDA Windows launch and stop scripts, auto_plot.sh
 ```
 
 ---
@@ -117,7 +128,7 @@ scripts/         CPU macOS / CUDA Linux / CUDA Windows launch and stop scripts
 
 1. **Self-play**: `--games` games advance in lockstep. For each move every active game runs `--sims` batched PUCT simulations; at each simulation all active games' leaf boards are evaluated in one forward pass. Moves are sampled with temperature 1 for the first `--temp-moves` plies and greedily afterwards; training targets are normalized root visit counts with Dirichlet noise mixed in at the root.
 2. **Learning**: positions go into the replay buffer; each update trains on random minibatches with random symmetry augmentation, minimizing policy cross-entropy against visit targets plus `--value-coef` × value MSE against the final outcome (+1 win / −1 loss / 0 draw from each position's side-to-move perspective).
-3. **Evaluation**: periodically the current network plays color-swapped batched-MCTS matches against the greedy baseline (window pattern scoring that takes immediate wins and blocks immediate losses) or random, appending results to `eval.csv`.
+3. **Evaluation**: every `--eval-every` updates, the current network plays color-swapped batched-MCTS matches against each anchor in `--eval-opponents` — `random`, `blocker` (immediate win / block immediate five, otherwise random), and `greedy` (window pattern scoring) — appending a row to `eval_vs_<anchor>.csv`. `scripts/auto_plot.sh` watches those CSVs and redraws `eval_curves.png` whenever new rows appear, exiting after the training process ends.
 
 ---
 
@@ -125,7 +136,7 @@ scripts/         CPU macOS / CUDA Linux / CUDA Windows launch and stop scripts
 
 - **Stronger play**: raise `--sims` (64 → 200 → 400), train more updates with more games per update. Since `--games` is also the inference batch width, larger game batches use the CPU/GPU more efficiently.
 - **GPU**: `--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512` (see `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`).
-- **CPU**: keep `--torch-threads` at 1–2; the batched self-play already amortizes network overhead across games.
+- **CPU**: keep `--torch-threads` at 1–2; the batched self-play already amortizes network overhead across games. A lighter CPU recipe (`--channels 32 --blocks 2 --value-hidden 64 --games 12 --sims 32 --eval-sims 16`, as in `scripts/run_cpu_mac.sh`) is ~10× faster per update than the 64×4 defaults.
 - **Smoke tests / CI**: tiny `--channels 16 --blocks 1 --value-hidden 16 --max-plies 20 --sims 6` gives a complete update in well under a second on CPU.
 
 ---

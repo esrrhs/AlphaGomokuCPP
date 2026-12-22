@@ -57,6 +57,25 @@ double pointScore(const Board& b, int pos, Cell player) {
     return total;
 }
 
+int chooseBlockerMove(const Board& b, std::mt19937_64& rng) {
+    std::vector<int> candidates;
+    b.candidateMoves(candidates, 2);
+    if (candidates.empty()) {
+        b.legalMoves(candidates);
+        if (candidates.empty()) return -1;
+    }
+    const Cell me = b.toMove();
+    const Cell opp = opponentCell(me);
+    for (int pos : candidates) {
+        if (pointScore(b, pos, me) >= kWinThreshold) return pos;
+    }
+    for (int pos : candidates) {
+        if (pointScore(b, pos, opp) >= kWinThreshold) return pos;
+    }
+    std::uniform_int_distribution<size_t> dist(0, candidates.size() - 1);
+    return candidates[dist(rng)];
+}
+
 int chooseGreedyMove(const Board& b) {
     std::vector<int> candidates;
     b.candidateMoves(candidates, 2);

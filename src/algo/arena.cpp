@@ -129,6 +129,8 @@ ArenaResult Arena::play(Evaluator& neuralEvaluator,
                 move = neuralMoves[neuralIndex[g]];
             } else if (opponent == OpponentKind::Neural) {
                 move = oppMoves[oppIndex[g]];
+            } else if (opponent == OpponentKind::Blocker) {
+                move = gomoku::chooseBlockerMove(board, rng);
             } else if (opponent == OpponentKind::Greedy) {
                 move = gomoku::chooseGreedyMove(board);
             } else {

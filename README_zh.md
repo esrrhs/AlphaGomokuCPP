@@ -21,8 +21,8 @@
 - **搜索**（[mcts.h](src/algo/mcts.h)）：两阶段批处理 PUCT MCTS。一个批次内多盘棋同步推进，每步模拟把所有活跃棋局的叶子局面合并成**一次网络前向**。支持根节点 Dirichlet 噪声、温度采样、以访问次数作为策略目标、带终局判定的 negamax 价值回传。
 - **网络**（[model.h](src/torch_nn/model.h)）：残差 CNN，策略头输出 225 个 logits，价值头输出 tanh 标量。`--channels`、`--blocks`、`--value-hidden` 可调，默认 64 通道 / 4 残差块 / 128 价值隐藏层。
 - **训练**（[trainer.h](src/torch_nn/trainer.h)）：自对弈 → 环形回放池 → MCTS 访问策略交叉熵 + 终局结果 MSE；Adam + 权重衰减 + 梯度裁剪；每轮梯度步数可自动或固定。
-- **评测**（[arena.h](src/algo/arena.h)）：黑白互换对局，内置 **贪心** 棋型评估对手或 **随机** 对手，也可对战另一个检查点（`--opponent ckpt --opp-ckpt ...`），双方神经网络均使用批处理 MCTS。
-- **检查点**：`model.pt` + `meta.txt`（轮次、网络结构、模拟次数、随机种子）；`--resume` 自动恢复结构并从下一轮继续；可选快照；评测结果写入 CSV 并提供绘图脚本。
+- **评测**（[arena.h](src/algo/arena.h)）：三级基线天梯——**random**（随机）、**blocker**（能立即成五就赢、对手四连就挡，否则随机）、**greedy**（窗口棋型打分），另支持与另一检查点对战（`--opponent ckpt --opp-ckpt ...`）；全部黑白互换并使用批处理 MCTS。训练中每 `--eval-every` 轮自动评测一次，按对手分别写入 `eval_vs_random.csv`、`eval_vs_blocker.csv`、`eval_vs_greedy.csv`，由 `tools/plot_eval.py` / `scripts/auto_plot.sh` 绘制曲线。
+- **检查点**：`model.pt` + `meta.txt`（轮次、网络结构、模拟次数、随机种子）；`--resume` 自动恢复结构并从下一轮继续；可选快照；CSV 记录 + 训练期间自动刷新曲线图。
 - **测试与 CI**：25 个 gtest 用例覆盖规则、特征、MCTS/自对弈/竞技场、网络与训练器；GitHub Actions 在 Linux/macOS/Windows 上编译测试，并执行训练/评测/续训端到端冒烟测试。
 
 ---
@@ -36,23 +36,33 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure        # 25 项单测
 
-# CPU 起步配方（等价于 scripts/run_cpu_mac.sh）
+# 起步训练（scripts/run_cpu_mac.sh 提供了更轻量的 CPU 配方）
 ./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
     --out ckpt_gomoku \
-    --eval-every 10 --eval-games 10 --eval-sims 32 --snapshot-every 20
+    --eval-every 10 --eval-games 10 --eval-sims 32 \
+    --eval-opponents random,blocker,greedy --snapshot-every 20
+
+# 训练期间自动刷新曲线图（可选）
+./scripts/auto_plot.sh ckpt_gomoku &
 
 # 评测（--games 取偶数可保证黑白平衡）
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
 ./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent blocker
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
 ./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
     --opponent ckpt --opp-ckpt some_other_ckpt
+# 追加一行评测结果到 CSV（便于回填历史快照）
+./build/perfectgomoku_eval --ckpt ckpt_gomoku/snapshots/u300 --games 10 --sims 32 \
+    --opponent random --csv ckpt_gomoku/eval_vs_random.csv --update 300
 
 # 续训：结构从 meta.txt 读取，轮次自动从 update + 1 开始
 ./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
     --out ckpt_gomoku --resume ckpt_gomoku
 
-# 绘制 eval.csv（得分与平均对局步数）
-python tools/plot_eval.py --csv ckpt_gomoku/eval.csv --out ckpt_gomoku/eval_curve.png
+# 绘制各对手评测曲线（得分与平均对局步数）
+python tools/plot_eval.py \
+    --csv ckpt_gomoku/eval_vs_random.csv ckpt_gomoku/eval_vs_blocker.csv ckpt_gomoku/eval_vs_greedy.csv \
+    --labels "vs random" "vs blocker" "vs greedy" --out ckpt_gomoku/eval_curves.png
 ```
 
 Windows / Linux CUDA 启动脚本：[scripts/run_cuda.bat](scripts/run_cuda.bat)、[scripts/run_cuda_linux.sh](scripts/run_cuda_linux.sh)；停止脚本：[scripts/stop_all_linux.sh](scripts/stop_all_linux.sh)、[scripts/stop_mac.sh](scripts/stop_mac.sh)。
@@ -77,8 +87,8 @@ Windows / Linux CUDA 启动脚本：[scripts/run_cuda.bat](scripts/run_cuda.bat)
 | `--buffer` | 100000 | 回放池容量（默认样本约 110 MB 内存） |
 | `--channels` / `--blocks` / `--value-hidden` | 64 / 4 / 128 | 网络结构 |
 | `--no-augment` | 关 | 关闭随机 D4 对称增强 |
-| `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 64 | 周期竞技场评测（0 关闭） |
-| `--eval-opponent` | greedy | `greedy` 或 `random` |
+| `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 32 | 周期竞技场评测（0 关闭） |
+| `--eval-opponents` | `random,blocker,greedy` | 逗号分隔的评测对手列表，每个对手单独写 `eval_vs_<name>.csv` |
 | `--snapshot-every` | 0 | 每 N 轮保存 `<out>/snapshots/u<update>/` |
 | `--backend` / `--torch-threads` | cpu / 1 | `cpu`、`cuda`、`mps`；PyTorch 算子线程数 |
 | `--seed` | 1 | 随机种子 |
@@ -92,7 +102,8 @@ Windows / Linux CUDA 启动脚本：[scripts/run_cuda.bat](scripts/run_cuda.bat)
 
 - `<out>/model.pt` — 当前最新轮次网络权重
 - `<out>/meta.txt` — `update`、`channels`、`blocks`、`value_hidden`、`sims`、`seed`
-- `<out>/eval.csv` — `update,games,wins,draws,losses,score,avg_plies`
+- `<out>/eval_vs_<anchor>.csv` — 各评测对手一行：`update,games,wins,draws,losses,score,avg_plies`（`random` / `blocker` / `greedy`）
+- `<out>/eval_curves.png` — 由 `tools/plot_eval.py` / `scripts/auto_plot.sh` 渲染的得分与平均步数曲线
 - `--snapshot-every > 0` 时的 `<out>/snapshots/u<N>/model.pt` 与 `meta.txt`
 
 `score = (wins + 0.5 * draws) / games`。竞技场中偶数局神经网络执黑、奇数局执白，建议 `--games` 取偶数以保证黑白平衡。
@@ -108,8 +119,8 @@ src/torch_nn/    残差策略价值网络、神经评估器、训练器、检查
 src/train_main.cpp   perfectgomoku_train 入口
 src/eval_main.cpp    perfectgomoku_eval 入口
 tests/           gtest 测试（board、features、mcts、model）
-tools/           plot_eval.py 绘图脚本
-scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本
+tools/           plot_eval.py（多 CSV 曲线绘制，支持去重与自动标签）
+scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本、auto_plot.sh
 ```
 
 ---
@@ -118,7 +129,7 @@ scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本
 
 1. **自对弈**：`--games` 盘棋同步推进。每一步所有活跃棋局各自执行 `--sims` 次 PUCT 模拟，每次模拟将所有活跃棋局的叶子棋盘合并为一次网络前向。前 `--temp-moves` 步按温度 1 采样着法，之后贪心；训练策略目标是根节点访问次数归一化并混入 Dirichlet 噪声。
 2. **学习**：样本进入回放池，每轮随机抽取 minibatch 并随机做对称增强，最小化策略交叉熵（对访问次数分布）与 `--value-coef` × 价值 MSE（对最终胜负：从每个局面行棋方视角 +1 胜 / -1 负 / 0 和）。
-3. **评测**：周期性让当前网络与贪心基线（窗口棋型打分，优先立即获胜与阻挡对手立即获胜）或随机对手进行黑白互换的批处理 MCTS 对局，结果追加到 `eval.csv`。
+3. **评测**：每 `--eval-every` 轮让当前网络与 `--eval-opponents` 中的各基线——`random`（随机）、`blocker`（能立即成五就赢、对手四连就挡，否则随机）、`greedy`（窗口棋型打分）——进行黑白互换的批处理 MCTS 对局，每个对手追加一行到 `eval_vs_<anchor>.csv`。`scripts/auto_plot.sh` 监听这些 CSV，有新数据就重画 `eval_curves.png`，训练进程结束后退出。
 
 ---
 
@@ -126,7 +137,7 @@ scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本
 
 - **提升棋力**：提高 `--sims`（64 → 200 → 400），增加轮数和每轮局数。由于 `--games` 同时是推理批宽，增大局数能更充分利用 CPU/GPU。
 - **GPU**：`--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512`（见 `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`）。
-- **CPU**：`--torch-threads` 保持 1–2；批处理自对弈已在多局之间摊薄网络开销。
+- **CPU**：`--torch-threads` 保持 1–2；批处理自对弈已在多局之间摊薄网络开销。轻量 CPU 配方（`--channels 32 --blocks 2 --value-hidden 64 --games 12 --sims 32 --eval-sims 16`，见 `scripts/run_cpu_mac.sh`）单轮速度约为默认 64×4 的 10 倍。
 - **冒烟 / CI**：`--channels 16 --blocks 1 --value-hidden 16 --max-plies 20 --sims 6` 在 CPU 上单轮远低于 1 秒。
 
 ---

@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -21,7 +23,7 @@ namespace {
 
 struct Args {
     std::string ckpt;
-    std::string opponent = "greedy";  // random | greedy | ckpt
+    std::string opponent = "greedy";  // random | blocker | greedy | ckpt
     std::string oppCkpt;
     int games = 20;
     int sims = 200;
@@ -31,6 +33,8 @@ struct Args {
     uint64_t seed = 1;
     std::string backend = "cpu";
     int torchThreads = 1;
+    std::string csvPath;  // if set, append one evaluation row to this CSV
+    int update = 0;       // update label written to the CSV row
 };
 
 void parseArgs(int argc, char** argv, Args& a) {
@@ -59,6 +63,8 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.seed = std::stoull(argStr("--seed", std::to_string(a.seed)));
     a.backend = argStr("--backend", a.backend);
     a.torchThreads = argInt("--torch-threads", a.torchThreads);
+    a.csvPath = argStr("--csv", a.csvPath);
+    a.update = argInt("--update", a.update);
 }
 
 bool loadNet(const std::string& dir, torch::Device device, torch_nn::GomokuNet& net) {
@@ -80,8 +86,8 @@ int main(int argc, char** argv) {
     Args a;
     parseArgs(argc, argv, a);
     if (a.ckpt.empty()) {
-        std::cerr << "usage: perfectgomoku_eval --ckpt <dir> [--opponent random|greedy|ckpt] "
-                     "[--games N] [--sims N]"
+        std::cerr << "usage: perfectgomoku_eval --ckpt <dir> "
+                     "[--opponent random|blocker|greedy|ckpt] [--games N] [--sims N]"
                   << std::endl;
         return 1;
     }
@@ -99,6 +105,8 @@ int main(int argc, char** argv) {
         std::unique_ptr<torch_nn::NeuralEvaluator> oppEval;
         if (a.opponent == "random") {
             kind = algo::OpponentKind::Random;
+        } else if (a.opponent == "blocker") {
+            kind = algo::OpponentKind::Blocker;
         } else if (a.opponent == "greedy") {
             kind = algo::OpponentKind::Greedy;
         } else if (a.opponent == "ckpt") {
@@ -134,6 +142,27 @@ int main(int argc, char** argv) {
                   << res.draws << "/" << res.losses << " score=" << std::fixed
                   << std::setprecision(4) << res.score << " avg_plies=" << std::setprecision(1)
                   << res.avgPlies << std::endl;
+
+        if (!a.csvPath.empty()) {
+            const std::filesystem::path p(a.csvPath);
+            if (p.has_parent_path()) {
+                std::error_code ec;
+                std::filesystem::create_directories(p.parent_path(), ec);
+            }
+            const bool hasHeader =
+                std::filesystem::exists(a.csvPath) && std::filesystem::file_size(a.csvPath) > 0;
+            std::ofstream f(a.csvPath, std::ios::app);
+            if (!f) {
+                std::cerr << "cannot append to " << a.csvPath << std::endl;
+                return 1;
+            }
+            if (!hasHeader) {
+                f << "update,games,wins,draws,losses,score,avg_plies\n";
+            }
+            f << a.update << "," << res.games << "," << res.wins << "," << res.draws << ","
+              << res.losses << "," << std::fixed << std::setprecision(4) << res.score << ","
+              << std::setprecision(1) << res.avgPlies << "\n";
+        }
     } catch (const std::exception& e) {
         std::cerr << "fatal: " << e.what() << std::endl;
         return 1;

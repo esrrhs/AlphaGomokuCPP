@@ -9,7 +9,7 @@
 
 namespace algo {
 
-enum class OpponentKind { Random, Greedy, Neural };
+enum class OpponentKind { Random, Blocker, Greedy, Neural };
 
 struct ArenaConfig {
     int games = 20;

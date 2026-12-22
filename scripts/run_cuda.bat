@@ -17,5 +17,6 @@ build\perfectgomoku_train.exe ^
     --updates 400 --games 128 --sims 128 --mb 512 --steps 0 ^
     --out ckpt_gomoku %RESUME_FLAG% ^
     --eval-every 10 --eval-games 20 --eval-sims 64 ^
+    --eval-opponents random,blocker,greedy ^
     --snapshot-every 20 %*
 endlocal
