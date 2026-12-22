@@ -71,7 +71,8 @@ struct Args {
 void parseArgs(int argc, char** argv, Args& a) {
     auto argStr = [&](const char* key, const std::string& def) -> std::string {
         const std::string k = key;
-        for (int i = 1; i + 1 < argc; ++i) {
+        // Last occurrence wins so launch scripts can append user overrides.
+        for (int i = argc - 2; i >= 1; --i) {
             if (k == argv[i]) return argv[i + 1];
         }
         return def;
