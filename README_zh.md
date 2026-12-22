@@ -20,9 +20,9 @@
   历史/规则/搜索座位只走棋、不产生训练样本；当前网络两个座位都会记录样本（按 `(game, seat)` 分离轨迹，GAE 在同一座位内链式回溯）。`--pool-every` 轮末把当前 Actor 推入池：recent 环形池（`--pool-size`）与几何归档 archive（`--archive-size`，2 的幂/每 100 轮）；池随检查点保存/恢复（`hist_pool/`）。
 - **完美信息 oracle 奖励**（五子棋对应 PerfectDou 的“最少剩几步”）：对每个座位计算 `dist = 任意未被对手封堵的 5 连窗口中最少空位数`，`adv(seat) = dist(seat) - dist(opponent)`；每步走子后该座位获得 `(lastAdv - curAdv) × --oracle-coef`（默认 0.2）的差分密集奖励；终局再叠加 `+1/-1/0`。
 - **GAE / PPO 目标**（`src/algo/ppo.*`、`src/torch_nn/tensor_bridge.*`）：`gamma=1.0`、`lambda=0.95`；按 `gameId`（每局每座位唯一）链式计算 GAE；全局优势归一化；策略交叉熵变为 PPO clipped surrogate + 熵奖励，critic 为 `0.5 * vfCoef * (v-ret)^2`（`vfCoef=0.5`）。
-- **周期评测**：
-  - 每 `--eval-every` 轮（异步）克隆当前 Actor 对战 `greedy` 规则 Agent（`--eval-games` 局，黑白互换，**贪心 argmax，无 MCTS**），保存评测快照到 `<out>/eval_snapshots/u<N>/actor.pt` 并写 `eval_vs_greedy.csv`；
-  - 每 `--external-eval-every` 轮（默认 250，低频）对战外部强力引擎 **Rapfi**（NNUE，Piskvork 协议子进程，默认 300ms/步，`--external-eval-games 30`），写 `eval_vs_rapfi.csv`；
+- **周期评测**：训练中默认**不打 greedy 评测**，只用外部强力模型低频评估：
+  - 每 `--external-eval-every` 轮（本地配方 250，低频）让当前 Actor 贪心 argmax 对战外部强力引擎 **Rapfi**（NNUE，Piskvork 协议子进程，默认 300ms/步，`--external-eval-games 30`），写 `eval_vs_rapfi.csv`；
+  - `--eval-every`（默认 0，关闭）仅保留为可选的内部 greedy 快速自检，不参与主训练评测；
   - `scripts/auto_plot.sh` 监听 CSV 自动刷新 `eval_curves.png`。
 - **检查点**（对齐兄弟项目）：`actor.pt`、`critic.pt`、`opt.pt`、`meta.txt`、`hist_pool/`；`--resume <dir>` 恢复模型/优化器/历史池并从 `meta.update + 1` 继续。训练不会自动停止，持续到 `--updates` 指定的**最终轮次编号**（默认 100000，可设很大）或手动停止。
 - **测试与 CI**：30 个 gtest 用例覆盖棋盘/特征/MCTS/旧组件/PPO 模型/PPO learner/GAE/rollout 联赛/Actor 评测；GitHub Actions 在 Linux/macOS/Windows 上编译测试并执行 PPO 训练/评测/续训端到端冒烟测试。
@@ -57,7 +57,6 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
     --pool-size 16 --archive-size 16 --pool-every 20 \
     --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
     --out ckpt_ppo64 \
-    --eval-every 50 --eval-games 100 \
     --external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 \
     --external-engine-dir .external/rapfi_dist --external-engine-exe pbrain-rapfi \
     --snapshot-every 50 --seed 1
@@ -92,7 +91,7 @@ CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（�
 | lr | 恒定常数（默认 `3e-4`，本地长时间配方 `1.1e-4`），无余弦退火/无课程开关 |
 | 历史对手池 | recent 滚动池 + 几何归档 archive（每 `--pool-every` 轮保存 Actor 快照；70%/30% 采样；默认 `20%/15%/0%` 历史/规则/搜索对手） |
 | Oracle 密集奖励 | 完美信息“距离成五最少空位”差分优势奖励，系数恒定 `0.2` |
-| 评测 | 周期异步评测（规则 Agent 贪心 argmax、无搜索）；低频对外部强引擎评测；保存评测快照并追加 CSV |
+| 评测 | 训练中默认关闭内部 greedy 评测，仅低频对外部强力模型 Rapfi 评测（Actor 贪心 argmax、无搜索）；追加 CSV 并自动绘图（`--eval-every` 仅作可选内部自检） |
 | 检查点 | `actor.pt` / `critic.pt` / `opt.pt` / `meta.txt` / `hist_pool/`；续训恢复优化器与历史池 |
 | 与兄弟项目不同之处 | 仅有模型结构（15×15 残差 CNN Actor/Critic）与棋局（五子棋规则/特征/距离成五 oracle）；以及本地 CPU 因 64×4 CNN 较重而将 `--games` 从 256 缩到 32（算法/超参不变） |
 
@@ -115,7 +114,7 @@ CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（�
 | `--search-opp-sims` | 60 | 可选 MCTS 搜索对手每题模拟次数 |
 | `--seed` / `--out` / `--resume` | 1 / ckpt_long / 空 | 随机种子、输出目录、续训目录 |
 | `--snapshot-every` | 50 | 每 N 轮保存完整检查点（默认 50） |
-| `--eval-every` / `--eval-games` | 200 / 100 | 对 greedy 规则 Agent 的评测频率/局数（`--eval-sync` 可改同步） |
+| `--eval-every` / `--eval-games` | 0 / 100 | 可选内部 greedy 快速自检频率/局数（默认关闭；主评测用外部 Rapfi，`--eval-sync` 可改同步） |
 | `--eval-csv` / `--eval-save-dir` / `--eval-max-snapshots` | 自动 | 评测 CSV、快照目录及历史快照保留数（0 不清理） |
 | `--external-eval-every` / `--external-eval-games` / `--external-eval-turn-ms` | 500 / 30 / 300 | 对 Rapfi 的低频评测设置（0 关闭） |
 | `--external-engine-dir` / `--external-engine-exe` | `.external/rapfi_dist` / `pbrain-rapfi` | Rapfi 可执行文件/配置/权重目录与名字 |
@@ -125,7 +124,7 @@ CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（�
 
 - [Rapfi](https://github.com/dotb1ue/rapfi) 是 Gomocup 冠军级开源五子棋引擎（GPL v3），使用 Alpha-Beta + NNUE 网络权重；权重来自 [rapfi-networks](https://github.com/dotb1ue/rapfi-networks)（CC0）。
 - 本项目通过 Piskvork 协议子进程与其对弈（[external_engine.cpp](src/algo/external_engine.cpp)），只用于**低频评估**，不参与训练、也不随仓库分发。安装位置为 `.external/rapfi_dist/`（已加入 `.gitignore`）：`pbrain-rapfi`、`config.toml`（`coord_conversion_mode = "none"`）及网络权重。
-- 若未安装可设置 `--external-eval-every 0`；内置 `greedy` 规则 Agent 评测仍可正常工作。
+- 若未安装 Rapfi：训练仍可继续（设置 `--external-eval-every 0` 即可关闭外部评测）；训练联赛中的 greedy 规则对手不受影响。
 
 ## 训练循环
 
@@ -140,8 +139,8 @@ CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（�
 - `<out>/actor.pt`、`<out>/critic.pt`、`<out>/opt.pt` — PPO Actor/Critic/优化器检查点
 - `<out>/meta.txt` — `update / seed / lr / ent / oracle_reward / oracle_coef / channels / blocks / value_hidden`
 - `<out>/hist_pool/` — `pool_meta.txt` + `recent_*_actor.pt` / `archive_*_actor.pt`
-- `<out>/eval_vs_greedy.csv`、`<out>/eval_vs_rapfi.csv` — 评测记录（`update,minutes,timestamp,label,games,wins,draws,losses,score,avg_plies`）
-- `<out>/eval_snapshots/u<N>/actor.pt` — 评测快照
+- `<out>/eval_vs_rapfi.csv` — 外部强力模型 Rapfi 评测记录（`update,minutes,timestamp,label,games,wins,draws,losses,score,avg_plies`）
+- `<out>/eval_vs_greedy.csv` / `<out>/eval_snapshots/u<N>/actor.pt` — 仅在显式开启 `--eval-every` 时产生的可选自检记录/快照
 - `<out>/eval_curves.png` — 由 `tools/plot_eval.py` / `scripts/auto_plot.sh` 渲染的曲线
 
 ## 文件结构

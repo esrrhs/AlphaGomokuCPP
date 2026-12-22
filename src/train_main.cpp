@@ -69,7 +69,7 @@ struct Args {
     std::string resume;
     std::string backend = "cpu";
     int torchThreads = 1;
-    int evalEvery = 200;
+    int evalEvery = 0;  // greedy rule-agent eval disabled by default; use external strong eval
     int evalGames = 100;
     std::string evalCsv;
     std::string evalSaveDir;
