@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu Linux (GCC)
+            os: ubuntu-latest
+          - name: macOS (AppleClang / CPU)
+            os: macos-latest
+          - name: Windows (MSVC / CPU)
+            os: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install PyTorch (LibTorch)
+        shell: bash
+        run: |
+          if [[ "${{ runner.os }}" == "Linux" || "${{ runner.os }}" == "Windows" ]]; then
+            pip install torch --index-url https://download.pytorch.org/whl/cpu
+          else
+            pip install torch
+          fi
+          TORCH_DIR=$(python -c "import torch; print(torch.utils.cmake_prefix_path)")
+          echo "CMAKE_PREFIX_PATH=$TORCH_DIR" >> $GITHUB_ENV
+          echo "Torch cmake path: $TORCH_DIR"
+
+          TORCH_LIB=$(python -c "import os, torch; print(os.path.join(os.path.dirname(torch.__file__), 'lib'))")
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            echo "$TORCH_LIB" >> $GITHUB_PATH
+          elif [[ "${{ runner.os }}" == "Linux" ]]; then
+            echo "LD_LIBRARY_PATH=$TORCH_LIB:${LD_LIBRARY_PATH:-}" >> $GITHUB_ENV
+          elif [[ "${{ runner.os }}" == "macOS" ]]; then
+            echo "DYLD_LIBRARY_PATH=$TORCH_LIB:${DYLD_LIBRARY_PATH:-}" >> $GITHUB_ENV
+          fi
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release -j
+
+      - name: Run Tests
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 300
+
+      - name: E2E Training Smoke Test
+        shell: bash
+        run: |
+          TRAIN_BIN="./build/perfectgomoku_train"
+          if [ -f "./build/Release/perfectgomoku_train.exe" ]; then
+            TRAIN_BIN="./build/Release/perfectgomoku_train.exe"
+          elif [ -f "./build/Release/perfectgomoku_train" ]; then
+            TRAIN_BIN="./build/Release/perfectgomoku_train"
+          fi
+          $TRAIN_BIN --updates 2 --games 4 --sims 6 --mb 4 --steps 2 \
+            --channels 16 --blocks 1 --value-hidden 16 --max-plies 20 --buffer 1000 \
+            --out build/ci_ckpt --eval-every 1 --eval-games 2 --eval-sims 4 \
+            --snapshot-every 1 --torch-threads 1
+
+          test -f build/ci_ckpt/model.pt
+          test -f build/ci_ckpt/meta.txt
+          test -s build/ci_ckpt/eval.csv
+          test -f build/ci_ckpt/snapshots/u1/model.pt
+          test -f build/ci_ckpt/snapshots/u2/model.pt
+
+          EVAL_BIN="./build/perfectgomoku_eval"
+          if [ -f "./build/Release/perfectgomoku_eval.exe" ]; then
+            EVAL_BIN="./build/Release/perfectgomoku_eval.exe"
+          elif [ -f "./build/Release/perfectgomoku_eval" ]; then
+            EVAL_BIN="./build/Release/perfectgomoku_eval"
+          fi
+          $EVAL_BIN --ckpt build/ci_ckpt --games 2 --sims 4 --opponent greedy --torch-threads 1
+          $EVAL_BIN --ckpt build/ci_ckpt --games 2 --sims 4 --opponent random --torch-threads 1
+
+          # Resume smoke test: continues at update 3 using checkpoint arch.
+          $TRAIN_BIN --updates 1 --games 2 --sims 4 --mb 2 --steps 1 --max-plies 10 \
+            --channels 16 --blocks 1 --value-hidden 16 \
+            --out build/ci_ckpt --resume build/ci_ckpt --eval-every 0 --torch-threads 1
+          grep -q "update=3" build/ci_ckpt/meta.txt
+
+          python3 -m py_compile tools/plot_eval.py

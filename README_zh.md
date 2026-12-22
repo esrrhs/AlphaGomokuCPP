@@ -1,0 +1,139 @@
+# PerfectGomokuCPP
+
+[![CI](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml)
+[![Language](https://img.shields.io/badge/language-C%2B%2B20-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B20)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/esrrhs/PerfectGomokuCPP)
+
+[**English**](README.md) | [**中文说明**](README_zh.md)
+
+**PerfectGomokuCPP** 是一套纯 **C++20 + LibTorch** 的 **15×15 无禁手五子棋** AlphaZero 风格自对弈强化学习训练与评测系统。
+工程结构（CMake + gtest、CPU/GPU 批处理、周期竞技场评测 + CSV/绘图、断点续训、CI 冒烟训练）参考兄弟项目 **[PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)**，从三人不完全信息跑得快改造为双人完全信息棋类。
+
+仓库不附带预训练权重，请自行训练得到 `ckpt_gomoku/model.pt`。
+
+---
+
+## 主要特性
+
+- **规则引擎**（[board.h](src/gomoku/board.h)）：15×15 无禁手五子棋（连成五子及以上即胜），落子增量判胜并记录获胜连线、支持悔棋、满盘和棋、邻近候选点生成。
+- **特征编码**（[features.h](src/gomoku/features.h)）：从当前行棋方视角编码 3 个平面——己方棋子、对方棋子、上一步落点；训练时在线使用全部 8 种 D4 二面体对称做数据增强。
+- **搜索**（[mcts.h](src/algo/mcts.h)）：两阶段批处理 PUCT MCTS。一个批次内多盘棋同步推进，每步模拟把所有活跃棋局的叶子局面合并成**一次网络前向**。支持根节点 Dirichlet 噪声、温度采样、以访问次数作为策略目标、带终局判定的 negamax 价值回传。
+- **网络**（[model.h](src/torch_nn/model.h)）：残差 CNN，策略头输出 225 个 logits，价值头输出 tanh 标量。`--channels`、`--blocks`、`--value-hidden` 可调，默认 64 通道 / 4 残差块 / 128 价值隐藏层。
+- **训练**（[trainer.h](src/torch_nn/trainer.h)）：自对弈 → 环形回放池 → MCTS 访问策略交叉熵 + 终局结果 MSE；Adam + 权重衰减 + 梯度裁剪；每轮梯度步数可自动或固定。
+- **评测**（[arena.h](src/algo/arena.h)）：黑白互换对局，内置 **贪心** 棋型评估对手或 **随机** 对手，也可对战另一个检查点（`--opponent ckpt --opp-ckpt ...`），双方神经网络均使用批处理 MCTS。
+- **检查点**：`model.pt` + `meta.txt`（轮次、网络结构、模拟次数、随机种子）；`--resume` 自动恢复结构并从下一轮继续；可选快照；评测结果写入 CSV 并提供绘图脚本。
+- **测试与 CI**：25 个 gtest 用例覆盖规则、特征、MCTS/自对弈/竞技场、网络与训练器；GitHub Actions 在 Linux/macOS/Windows 上编译测试，并执行训练/评测/续训端到端冒烟测试。
+
+---
+
+## 快速开始
+
+```bash
+pip install torch
+export CMAKE_PREFIX_PATH=$(python -c "import torch; print(torch.utils.cmake_prefix_path)")
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure        # 25 项单测
+
+# CPU 起步配方（等价于 scripts/run_cpu_mac.sh）
+./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
+    --out ckpt_gomoku \
+    --eval-every 10 --eval-games 10 --eval-sims 32 --snapshot-every 20
+
+# 评测（--games 取偶数可保证黑白平衡）
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
+    --opponent ckpt --opp-ckpt some_other_ckpt
+
+# 续训：结构从 meta.txt 读取，轮次自动从 update + 1 开始
+./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
+    --out ckpt_gomoku --resume ckpt_gomoku
+
+# 绘制 eval.csv（得分与平均对局步数）
+python tools/plot_eval.py --csv ckpt_gomoku/eval.csv --out ckpt_gomoku/eval_curve.png
+```
+
+Windows / Linux CUDA 启动脚本：[scripts/run_cuda.bat](scripts/run_cuda.bat)、[scripts/run_cuda_linux.sh](scripts/run_cuda_linux.sh)；停止脚本：[scripts/stop_all_linux.sh](scripts/stop_all_linux.sh)、[scripts/stop_mac.sh](scripts/stop_mac.sh)。
+
+---
+
+## 训练参数（常用）
+
+| 参数 | 默认值 | 含义 |
+| :--- | :--- | :--- |
+| `--updates` | 200 | 训练轮数 |
+| `--games` | 64 | 每轮自对弈局数（也是网络推理批宽） |
+| `--sims` | 128 | 自对弈每步 MCTS 模拟次数 |
+| `--c-puct` | 1.5 | PUCT 探索常数 |
+| `--dirichlet-alpha` / `--dirichlet-eps` | 0.3 / 0.25 | 根节点 Dirichlet 噪声 |
+| `--temp-moves` | 12 | 前 N 步温度 1 采样，之后贪心 |
+| `--mb` | 256 | 训练 minibatch 大小 |
+| `--steps` | 0 | 每轮梯度步数；0 = `ceil(新样本数 * epochs / mb)` |
+| `--epochs` | 1 | `--steps 0` 时的样本遍历倍率 |
+| `--lr` / `--weight-decay` | 1e-3 / 1e-4 | Adam 参数 |
+| `--value-coef` / `--grad-clip` | 1.0 / 5.0 | 价值损失权重 / 梯度裁剪范数 |
+| `--buffer` | 100000 | 回放池容量（默认样本约 110 MB 内存） |
+| `--channels` / `--blocks` / `--value-hidden` | 64 / 4 / 128 | 网络结构 |
+| `--no-augment` | 关 | 关闭随机 D4 对称增强 |
+| `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 64 | 周期竞技场评测（0 关闭） |
+| `--eval-opponent` | greedy | `greedy` 或 `random` |
+| `--snapshot-every` | 0 | 每 N 轮保存 `<out>/snapshots/u<update>/` |
+| `--backend` / `--torch-threads` | cpu / 1 | `cpu`、`cuda`、`mps`；PyTorch 算子线程数 |
+| `--seed` | 1 | 随机种子 |
+| `--max-plies` | 225 | 超过该步数按和棋处理（便于冒烟测试） |
+
+`--resume <dir>` 从 `<dir>/meta.txt` 恢复网络结构与轮次，并从 `update + 1` 继续。回放池与 Adam 动量不持久化，续训后重新累积。
+
+---
+
+## 产物
+
+- `<out>/model.pt` — 当前最新轮次网络权重
+- `<out>/meta.txt` — `update`、`channels`、`blocks`、`value_hidden`、`sims`、`seed`
+- `<out>/eval.csv` — `update,games,wins,draws,losses,score,avg_plies`
+- `--snapshot-every > 0` 时的 `<out>/snapshots/u<N>/model.pt` 与 `meta.txt`
+
+`score = (wins + 0.5 * draws) / games`。竞技场中偶数局神经网络执黑、奇数局执白，建议 `--games` 取偶数以保证黑白平衡。
+
+---
+
+## 目录结构
+
+```
+src/gomoku/      棋盘规则、特征/对称变换、内置对手（随机、贪心）
+src/algo/        批处理 PUCT MCTS、自对弈、竞技场、回放池
+src/torch_nn/    残差策略价值网络、神经评估器、训练器、检查点
+src/train_main.cpp   perfectgomoku_train 入口
+src/eval_main.cpp    perfectgomoku_eval 入口
+tests/           gtest 测试（board、features、mcts、model）
+tools/           plot_eval.py 绘图脚本
+scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本
+```
+
+---
+
+## 工作原理
+
+1. **自对弈**：`--games` 盘棋同步推进。每一步所有活跃棋局各自执行 `--sims` 次 PUCT 模拟，每次模拟将所有活跃棋局的叶子棋盘合并为一次网络前向。前 `--temp-moves` 步按温度 1 采样着法，之后贪心；训练策略目标是根节点访问次数归一化并混入 Dirichlet 噪声。
+2. **学习**：样本进入回放池，每轮随机抽取 minibatch 并随机做对称增强，最小化策略交叉熵（对访问次数分布）与 `--value-coef` × 价值 MSE（对最终胜负：从每个局面行棋方视角 +1 胜 / -1 负 / 0 和）。
+3. **评测**：周期性让当前网络与贪心基线（窗口棋型打分，优先立即获胜与阻挡对手立即获胜）或随机对手进行黑白互换的批处理 MCTS 对局，结果追加到 `eval.csv`。
+
+---
+
+## 小贴士
+
+- **提升棋力**：提高 `--sims`（64 → 200 → 400），增加轮数和每轮局数。由于 `--games` 同时是推理批宽，增大局数能更充分利用 CPU/GPU。
+- **GPU**：`--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512`（见 `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`）。
+- **CPU**：`--torch-threads` 保持 1–2；批处理自对弈已在多局之间摊薄网络开销。
+- **冒烟 / CI**：`--channels 16 --blocks 1 --value-hidden 16 --max-plies 20 --sims 6` 在 CPU 上单轮远低于 1 秒。
+
+---
+
+## 参考文献
+
+1. Silver, D. et al. *Mastering the game of Go without human knowledge*. Nature, 2017（AlphaZero）。
+2. junxiaosong/AlphaZero_Gomoku — 五子棋 AlphaZero 参考实现。
+3. [PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP) / PerfectDouCPP — 本项目沿用的 C++20 + LibTorch 训练工程结构。
+4. 无禁手五子棋规则：15×15 棋盘，黑先，横竖斜连续五子及以上获胜。

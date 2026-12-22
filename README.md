@@ -1,0 +1,138 @@
+# PerfectGomokuCPP
+
+[![CI](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml)
+[![Language](https://img.shields.io/badge/language-C%2B%2B20-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B20)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/esrrhs/PerfectGomokuCPP)
+
+[**English**](README.md) | [**中文说明**](README_zh.md)
+
+**PerfectGomokuCPP** is a pure **C++20 + LibTorch** AlphaZero-style self-play reinforcement learning and evaluation system for **15×15 freestyle Gomoku (五子棋)**. Its engineering layout (CMake + gtest, batched CPU/GPU execution, periodic arena evaluation with CSV and plotting, checkpoint/resume, CI smoke training) is adapted from the sibling card-game project **[PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)** — changed from imperfect-information three-player shedding to a two-player perfect-information board game.
+
+No pre-trained weights are shipped; train your own `ckpt_gomoku/model.pt`.
+
+---
+
+## Features
+
+- **Rules engine** ([board.h](src/gomoku/board.h)): 15×15 freestyle Gomoku (five or more in a row wins), incremental win detection with winning line, undo, full-board draw, and neighborhood candidate-move generation.
+- **Features** ([features.h](src/gomoku/features.h)): 3 input planes from the side-to-move's perspective — own stones, opponent stones, last move — plus all 8 D4 dihedral symmetries applied on the fly as training augmentation.
+- **Search** ([mcts.h](src/algo/mcts.h)): two-phase batched PUCT MCTS. Every game in a batch advances in lockstep, and all leaf positions are merged into a **single network forward pass** per simulation. Includes root Dirichlet noise, temperature schedule, visit-count policy targets, and negamax value backup with terminal detection.
+- **Network** ([model.h](src/torch_nn/model.h)): residual CNN with a policy head (225 logits) and a value head (tanh). Configurable `--channels`, `--blocks`, `--value-hidden`; default is 64 channels / 4 blocks / 128 value hidden.
+- **Training** ([trainer.h](src/torch_nn/trainer.h)): self-play → ring replay buffer → cross-entropy on MCTS visit policy + MSE on final outcome; Adam with weight decay; gradient clipping; auto or fixed gradient steps per update.
+- **Evaluation** ([arena.h](src/algo/arena.h)): color-swapped matches against built-in **greedy** pattern agent or **random** agent, or against another checkpoint (`--opponent ckpt --opp-ckpt ...`), using batched MCTS for both neural sides.
+- **Checkpoints**: `model.pt` + `meta.txt` (update, architecture, sims, seed); `--resume` restores architecture and continues at the next update; optional snapshots; CSV logging with a plotting script.
+- **Tests & CI**: 25 gtest cases covering rules, features, MCTS/self-play/arena and the network/trainer; GitHub Actions on Linux/macOS/Windows including an end-to-end training/eval/resume smoke test.
+
+---
+
+## Quick start
+
+```bash
+pip install torch
+export CMAKE_PREFIX_PATH=$(python -c "import torch; print(torch.utils.cmake_prefix_path)")
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure        # 25 tests
+
+# CPU-friendly starter run (or scripts/run_cpu_mac.sh)
+./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
+    --out ckpt_gomoku \
+    --eval-every 10 --eval-games 10 --eval-sims 32 --snapshot-every 20
+
+# Evaluate the checkpoint (even --games gives balanced colors)
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
+./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
+    --opponent ckpt --opp-ckpt some_other_ckpt
+
+# Resume: architecture comes from meta.txt, training continues at update + 1
+./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
+    --out ckpt_gomoku --resume ckpt_gomoku
+
+# Plot eval.csv (score and average game length)
+python tools/plot_eval.py --csv ckpt_gomoku/eval.csv --out ckpt_gomoku/eval_curve.png
+```
+
+Windows / Linux CUDA recipes: [scripts/run_cuda.bat](scripts/run_cuda.bat), [scripts/run_cuda_linux.sh](scripts/run_cuda_linux.sh), stop with [scripts/stop_all_linux.sh](scripts/stop_all_linux.sh) / [scripts/stop_mac.sh](scripts/stop_mac.sh).
+
+---
+
+## Training options (selected)
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `--updates` | 200 | Number of training updates to run |
+| `--games` | 64 | Self-play games per update (also inference batch width) |
+| `--sims` | 128 | MCTS simulations per move in self-play |
+| `--c-puct` | 1.5 | PUCT exploration constant |
+| `--dirichlet-alpha` / `--dirichlet-eps` | 0.3 / 0.25 | Root Dirichlet noise |
+| `--temp-moves` | 12 | Plies played with temperature 1, then greedy |
+| `--mb` | 256 | Minibatch size for training |
+| `--steps` | 0 | Gradient steps per update; 0 = `ceil(new_positions * epochs / mb)` |
+| `--epochs` | 1 | Multiplier used when `--steps 0` |
+| `--lr` / `--weight-decay` | 1e-3 / 1e-4 | Adam settings |
+| `--value-coef` / `--grad-clip` | 1.0 / 5.0 | Value loss weight / gradient clip norm |
+| `--buffer` | 100000 | Replay capacity (≈110 MB RAM at default sample size) |
+| `--channels` / `--blocks` / `--value-hidden` | 64 / 4 / 128 | Network architecture |
+| `--no-augment` | off | Disable random D4 symmetry augmentation |
+| `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 64 | Periodic arena evaluation (0 disables) |
+| `--eval-opponent` | greedy | `greedy` or `random` |
+| `--snapshot-every` | 0 | Save `<out>/snapshots/u<update>/` every N updates |
+| `--backend` / `--torch-threads` | cpu / 1 | `cpu`, `cuda`, `mps`; PyTorch intra-op threads |
+| `--seed` | 1 | RNG seed |
+| `--max-plies` | 225 | Games exceeding this count as draws (handy for smoke tests) |
+
+`--resume <dir>` restores the model and architecture from `<dir>/meta.txt` and starts at `update + 1`. The replay buffer and Adam moments are not persisted and start fresh after a resume.
+
+---
+
+## Outputs
+
+- `<out>/model.pt` — network weights (latest update)
+- `<out>/meta.txt` — `update`, `channels`, `blocks`, `value_hidden`, `sims`, `seed`
+- `<out>/eval.csv` — `update,games,wins,draws,losses,score,avg_plies`
+- `<out>/snapshots/u<N>/model.pt` + `meta.txt` when `--snapshot-every > 0`
+
+`score = (wins + 0.5 * draws) / games`. In the arena, even-indexed games give the neural side Black and odd-indexed games White; use an even `--games` for color balance.
+
+---
+
+## Layout
+
+```
+src/gomoku/      board rules, features/symmetries, built-in agents (random, greedy)
+src/algo/        batched PUCT MCTS, self-play runner, arena, replay buffer
+src/torch_nn/    residual policy+value network, neural evaluator, trainer, checkpoints
+src/train_main.cpp   perfectgomoku_train entry point
+src/eval_main.cpp    perfectgomoku_eval entry point
+tests/           gtest suites (board, features, mcts, model)
+tools/           plot_eval.py
+scripts/         CPU macOS / CUDA Linux / CUDA Windows launch and stop scripts
+```
+
+---
+
+## How it works
+
+1. **Self-play**: `--games` games advance in lockstep. For each move every active game runs `--sims` batched PUCT simulations; at each simulation all active games' leaf boards are evaluated in one forward pass. Moves are sampled with temperature 1 for the first `--temp-moves` plies and greedily afterwards; training targets are normalized root visit counts with Dirichlet noise mixed in at the root.
+2. **Learning**: positions go into the replay buffer; each update trains on random minibatches with random symmetry augmentation, minimizing policy cross-entropy against visit targets plus `--value-coef` × value MSE against the final outcome (+1 win / −1 loss / 0 draw from each position's side-to-move perspective).
+3. **Evaluation**: periodically the current network plays color-swapped batched-MCTS matches against the greedy baseline (window pattern scoring that takes immediate wins and blocks immediate losses) or random, appending results to `eval.csv`.
+
+---
+
+## Tips
+
+- **Stronger play**: raise `--sims` (64 → 200 → 400), train more updates with more games per update. Since `--games` is also the inference batch width, larger game batches use the CPU/GPU more efficiently.
+- **GPU**: `--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512` (see `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`).
+- **CPU**: keep `--torch-threads` at 1–2; the batched self-play already amortizes network overhead across games.
+- **Smoke tests / CI**: tiny `--channels 16 --blocks 1 --value-hidden 16 --max-plies 20 --sims 6` gives a complete update in well under a second on CPU.
+
+---
+
+## References
+
+1. Silver, D. et al. *Mastering the game of Go without human knowledge*. Nature, 2017 (AlphaZero).
+2. junxiaosong/AlphaZero_Gomoku — AlphaZero reference implementation for Gomoku.
+3. [PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP) / PerfectDouCPP — C++20 + LibTorch training framework layout this project follows.
+4. Freestyle Gomoku rules: 15×15 board, Black moves first, five or more stones in a row wins.
