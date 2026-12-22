@@ -1,5 +1,5 @@
 #!/bin/bash
-# PerfectGomokuCPP - CPU launch script for the local Mac.
+# AlphaGomokuCPP - CPU launch script for the local Mac.
 # Auto-resumes from ckpt_gomoku when meta.txt exists; nohup + pid file.
 set -u
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +23,7 @@ RESUME_FLAG=""
 
 # CPU-friendly recipe: 32x2 residual net, 12 games, 32 simulations per move.
 LOG="ckpt_gomoku/logs/train_$(date +%Y%m%d_%H%M%S).log"
-nohup nice -n 10 ./build/perfectgomoku_train \
+nohup nice -n 10 ./build/alphagomoku_train \
     --backend cpu --torch-threads 2 \
     --updates 300 --games 12 --sims 32 --mb 128 --steps 0 \
     --channels 32 --blocks 2 --value-hidden 64 \

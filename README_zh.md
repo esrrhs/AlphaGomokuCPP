@@ -1,13 +1,13 @@
-# PerfectGomokuCPP
+# AlphaGomokuCPP
 
-[![CI](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml)
+[![CI](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml)
 [![Language](https://img.shields.io/badge/language-C%2B%2B20-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B20)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/esrrhs/PerfectGomokuCPP)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/esrrhs/AlphaGomokuCPP)
 
 [**English**](README.md) | [**中文说明**](README_zh.md)
 
-**PerfectGomokuCPP** 是一套纯 **C++20 + LibTorch** 的 **15×15 无禁手五子棋** AlphaZero 风格自对弈强化学习训练与评测系统。
+**AlphaGomokuCPP** 是一套纯 **C++20 + LibTorch** 的 **15×15 无禁手五子棋** AlphaZero 风格自对弈强化学习训练与评测系统。
 工程结构（CMake + gtest、CPU/GPU 批处理、周期竞技场评测 + CSV/绘图、断点续训、CI 冒烟训练）参考兄弟项目 **[PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)**，从三人不完全信息跑得快改造为双人完全信息棋类。
 
 仓库不附带预训练权重，请自行训练得到 `ckpt_gomoku/model.pt`。
@@ -37,7 +37,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure        # 26 项单测
 
 # 起步训练（scripts/run_cpu_mac.sh 提供了更轻量的 CPU 配方）
-./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
+./build/alphagomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
     --out ckpt_gomoku \
     --eval-every 10 --eval-games 10 --eval-sims 32 \
     --eval-opponents random,blocker,greedy --snapshot-every 20
@@ -46,17 +46,17 @@ ctest --test-dir build --output-on-failure        # 26 项单测
 ./scripts/auto_plot.sh ckpt_gomoku &
 
 # 评测（--games 取偶数可保证黑白平衡）
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent blocker
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
+./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
+./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent blocker
+./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
+./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
     --opponent ckpt --opp-ckpt some_other_ckpt
 # 追加一行评测结果到 CSV（便于回填历史快照）
-./build/perfectgomoku_eval --ckpt ckpt_gomoku/snapshots/u300 --games 10 --sims 32 \
+./build/alphagomoku_eval --ckpt ckpt_gomoku/snapshots/u300 --games 10 --sims 32 \
     --opponent random --csv ckpt_gomoku/eval_vs_random.csv --update 300
 
 # 续训：结构从 meta.txt 读取，轮次自动从 update + 1 开始
-./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
+./build/alphagomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
     --out ckpt_gomoku --resume ckpt_gomoku
 
 # 绘制各对手评测曲线（得分与平均对局步数）
@@ -118,8 +118,8 @@ Windows / Linux CUDA 启动脚本：[scripts/run_cuda.bat](scripts/run_cuda.bat)
 src/gomoku/      棋盘规则、特征/对称变换、内置对手（随机、贪心）
 src/algo/        批处理 PUCT MCTS、自对弈、竞技场、回放池
 src/torch_nn/    残差策略价值网络、神经评估器、训练器、检查点
-src/train_main.cpp   perfectgomoku_train 入口
-src/eval_main.cpp    perfectgomoku_eval 入口
+src/train_main.cpp   alphagomoku_train 入口
+src/eval_main.cpp    alphagomoku_eval 入口
 tests/           gtest 测试（board、features、mcts、model）
 tools/           plot_eval.py（多 CSV 曲线绘制，支持去重与自动标签）
 scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本、auto_plot.sh
@@ -141,7 +141,7 @@ scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本、a
 - **GPU**：`--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512`（见 `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`）。
 - **64×4 + sims128 并自动停止于击败 greedy**（GPU 机器加 `--backend cuda`；因 32×2 权重形状不兼容，使用全新输出目录从头训练）：
   ```bash
-  ./build/perfectgomoku_train --updates 100000 \
+  ./build/alphagomoku_train --updates 100000 \
       --channels 64 --blocks 4 --value-hidden 128 \
       --games 12 --sims 128 --mb 128 --epochs 2 \
       --out ckpt_gomoku64 \

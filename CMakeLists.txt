@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.12)
-project(PerfectGomokuCPP LANGUAGES CXX)
+project(AlphaGomokuCPP LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,7 +20,7 @@ find_package(Threads REQUIRED)
 find_package(Torch REQUIRED)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")
 
-add_library(perfectgomoku STATIC
+add_library(alphagomoku STATIC
   src/gomoku/board.cpp
   src/gomoku/features.cpp
   src/gomoku/agents.cpp
@@ -33,14 +33,14 @@ add_library(perfectgomoku STATIC
   src/torch_nn/batch_eval.cpp
   src/torch_nn/trainer.cpp
 )
-target_include_directories(perfectgomoku PUBLIC src ${TORCH_INCLUDE_DIRS})
-target_link_libraries(perfectgomoku PUBLIC Threads::Threads ${TORCH_LIBRARIES})
+target_include_directories(alphagomoku PUBLIC src ${TORCH_INCLUDE_DIRS})
+target_link_libraries(alphagomoku PUBLIC Threads::Threads ${TORCH_LIBRARIES})
 
-add_executable(perfectgomoku_train src/train_main.cpp)
-target_link_libraries(perfectgomoku_train PRIVATE perfectgomoku)
+add_executable(alphagomoku_train src/train_main.cpp)
+target_link_libraries(alphagomoku_train PRIVATE alphagomoku)
 
-add_executable(perfectgomoku_eval src/eval_main.cpp)
-target_link_libraries(perfectgomoku_eval PRIVATE perfectgomoku)
+add_executable(alphagomoku_eval src/eval_main.cpp)
+target_link_libraries(alphagomoku_eval PRIVATE alphagomoku)
 
 enable_testing()
 include(FetchContent)
@@ -55,17 +55,17 @@ FetchContent_MakeAvailable(googletest)
 include(GoogleTest)
 
 add_executable(test_board tests/test_board.cpp)
-target_link_libraries(test_board PRIVATE perfectgomoku GTest::gtest_main)
+target_link_libraries(test_board PRIVATE alphagomoku GTest::gtest_main)
 gtest_discover_tests(test_board)
 
 add_executable(test_features tests/test_features.cpp)
-target_link_libraries(test_features PRIVATE perfectgomoku GTest::gtest_main)
+target_link_libraries(test_features PRIVATE alphagomoku GTest::gtest_main)
 gtest_discover_tests(test_features)
 
 add_executable(test_mcts tests/test_mcts.cpp)
-target_link_libraries(test_mcts PRIVATE perfectgomoku GTest::gtest_main)
+target_link_libraries(test_mcts PRIVATE alphagomoku GTest::gtest_main)
 gtest_discover_tests(test_mcts)
 
 add_executable(test_model tests/test_model.cpp)
-target_link_libraries(test_model PRIVATE perfectgomoku GTest::gtest_main)
+target_link_libraries(test_model PRIVATE alphagomoku GTest::gtest_main)
 gtest_discover_tests(test_model)

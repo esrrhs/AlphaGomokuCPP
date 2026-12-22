@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot evaluation curves from the CSVs appended by perfectgomoku_train / eval.
+"""Plot evaluation curves from the CSVs appended by alphagomoku_train / eval.
 
 CSV columns: update,games,wins,draws,losses,score,avg_plies
 
@@ -64,7 +64,7 @@ def auto_label(path):
     return base
 
 
-def render(paths, labels, out, title="PerfectGomokuCPP evaluation"):
+def render(paths, labels, out, title="AlphaGomokuCPP evaluation"):
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 8), sharex=True)
     any_data = False
     for path, label in zip(paths, labels):
@@ -108,7 +108,7 @@ def main():
     ap.add_argument("--csv", nargs="+", required=True)
     ap.add_argument("--labels", nargs="+", default=None)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--title", default="PerfectGomokuCPP evaluation")
+    ap.add_argument("--title", default="AlphaGomokuCPP evaluation")
     ap.add_argument("--watch", type=int, default=0,
                     help="re-render every N seconds until interrupted")
     args = ap.parse_args()

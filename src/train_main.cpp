@@ -1,4 +1,4 @@
-// PerfectGomokuCPP — 15x15 Gomoku AlphaZero-style self-play training entry.
+// AlphaGomokuCPP — 15x15 Gomoku AlphaZero-style self-play training entry.
 //
 // Loop per update:
 //   1. Batched self-play games with the current network (MCTS visit targets)
@@ -8,7 +8,7 @@
 //   4. Save model.pt + meta.txt (and optional timestamped snapshots)
 //
 // Example:
-//   perfectgomoku_train --updates 200 --games 64 --sims 128 --out ckpt_gomoku
+//   alphagomoku_train --updates 200 --games 64 --sims 128 --out ckpt_gomoku
 #include <torch/torch.h>
 
 #include <algorithm>
@@ -279,7 +279,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        std::cout << "PerfectGomokuCPP train: updates=[" << startUpdate << ", "
+        std::cout << "AlphaGomokuCPP train: updates=[" << startUpdate << ", "
                   << (startUpdate + a.updates - 1) << "] games=" << a.games
                   << " sims=" << a.sims << " arch=" << mcfg.channels << "x" << mcfg.blocks
                   << " value_hidden=" << mcfg.valueHidden << " device=" << a.backend

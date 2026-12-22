@@ -1,13 +1,13 @@
-# PerfectGomokuCPP
+# AlphaGomokuCPP
 
-[![CI](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml)
+[![CI](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml)
 [![Language](https://img.shields.io/badge/language-C%2B%2B20-blue.svg)](https://en.wikipedia.org/wiki/C%2B%2B20)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/esrrhs/PerfectGomokuCPP)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/esrrhs/AlphaGomokuCPP)
 
 [**English**](README.md) | [**中文说明**](README_zh.md)
 
-**PerfectGomokuCPP** is a pure **C++20 + LibTorch** AlphaZero-style self-play reinforcement learning and evaluation system for **15×15 freestyle Gomoku (五子棋)**. Its engineering layout (CMake + gtest, batched CPU/GPU execution, periodic arena evaluation with CSV and plotting, checkpoint/resume, CI smoke training) is adapted from the sibling card-game project **[PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)** — changed from imperfect-information three-player shedding to a two-player perfect-information board game.
+**AlphaGomokuCPP** is a pure **C++20 + LibTorch** AlphaZero-style self-play reinforcement learning and evaluation system for **15×15 freestyle Gomoku (五子棋)**. Its engineering layout (CMake + gtest, batched CPU/GPU execution, periodic arena evaluation with CSV and plotting, checkpoint/resume, CI smoke training) is adapted from the sibling card-game project **[PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)** — changed from imperfect-information three-player shedding to a two-player perfect-information board game.
 
 No pre-trained weights are shipped; train your own `ckpt_gomoku/model.pt`.
 
@@ -36,7 +36,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure        # 26 tests
 
 # Starter run (or scripts/run_cpu_mac.sh for a lighter CPU recipe)
-./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
+./build/alphagomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
     --out ckpt_gomoku \
     --eval-every 10 --eval-games 10 --eval-sims 32 \
     --eval-opponents random,blocker,greedy --snapshot-every 20
@@ -45,17 +45,17 @@ ctest --test-dir build --output-on-failure        # 26 tests
 ./scripts/auto_plot.sh ckpt_gomoku &
 
 # Evaluate the checkpoint (even --games gives balanced colors)
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent blocker
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
-./build/perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
+./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent random
+./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent blocker
+./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 --opponent greedy
+./build/alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 128 \
     --opponent ckpt --opp-ckpt some_other_ckpt
 # Append one evaluation row to a CSV (handy for backfilling snapshots)
-./build/perfectgomoku_eval --ckpt ckpt_gomoku/snapshots/u300 --games 10 --sims 32 \
+./build/alphagomoku_eval --ckpt ckpt_gomoku/snapshots/u300 --games 10 --sims 32 \
     --opponent random --csv ckpt_gomoku/eval_vs_random.csv --update 300
 
 # Resume: architecture comes from meta.txt, training continues at update + 1
-./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
+./build/alphagomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
     --out ckpt_gomoku --resume ckpt_gomoku
 
 # Plot the per-anchor evaluation curves (score and average game length)
@@ -117,8 +117,8 @@ Windows / Linux CUDA recipes: [scripts/run_cuda.bat](scripts/run_cuda.bat), [scr
 src/gomoku/      board rules, features/symmetries, built-in agents (random, greedy)
 src/algo/        batched PUCT MCTS, self-play runner, arena, replay buffer
 src/torch_nn/    residual policy+value network, neural evaluator, trainer, checkpoints
-src/train_main.cpp   perfectgomoku_train entry point
-src/eval_main.cpp    perfectgomoku_eval entry point
+src/train_main.cpp   alphagomoku_train entry point
+src/eval_main.cpp    alphagomoku_eval entry point
 tests/           gtest suites (board, features, mcts, model)
 tools/           plot_eval.py (multi-CSV curve renderer with dedup + auto labels)
 scripts/         CPU macOS / CUDA Linux / CUDA Windows launch and stop scripts, auto_plot.sh
@@ -140,7 +140,7 @@ scripts/         CPU macOS / CUDA Linux / CUDA Windows launch and stop scripts, 
 - **GPU**: `--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512` (see `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`).
 - **64×4 + sims128 run with auto-stop on greedy** (use `--backend cuda` on a GPU machine; fresh output dir because 32×2 weights are shape-incompatible):
   ```bash
-  ./build/perfectgomoku_train --updates 100000 \
+  ./build/alphagomoku_train --updates 100000 \
       --channels 64 --blocks 4 --value-hidden 128 \
       --games 12 --sims 128 --mb 128 --epochs 2 \
       --out ckpt_gomoku64 \

@@ -1,5 +1,5 @@
 #!/bin/bash
-# PerfectGomokuCPP - GPU launch script (Linux + NVIDIA/CUDA).
+# AlphaGomokuCPP - GPU launch script (Linux + NVIDIA/CUDA).
 # Auto-resumes from ckpt_gomoku when meta.txt exists.
 set -e
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,8 +18,8 @@ if [ -f ckpt_gomoku/meta.txt ]; then
     RESUME_FLAG="--resume ckpt_gomoku"
 fi
 
-echo "[$(date -Is)] launching perfectgomoku_train (cuda)"
-nohup ./build/perfectgomoku_train \
+echo "[$(date -Is)] launching alphagomoku_train (cuda)"
+nohup ./build/alphagomoku_train \
     --backend cuda --torch-threads 1 \
     --updates 400 --games 128 --sims 128 --mb 512 --steps 0 \
     --out ckpt_gomoku $RESUME_FLAG \

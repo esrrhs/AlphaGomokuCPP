@@ -1,7 +1,7 @@
-// PerfectGomokuCPP — checkpoint evaluation against built-in or neural opponents.
+// AlphaGomokuCPP — checkpoint evaluation against built-in or neural opponents.
 //
 // Example:
-//   perfectgomoku_eval --ckpt ckpt_gomoku --games 20 --sims 200 --opponent greedy
+//   alphagomoku_eval --ckpt ckpt_gomoku --games 20 --sims 200 --opponent greedy
 #include <torch/torch.h>
 
 #include <algorithm>
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
     Args a;
     parseArgs(argc, argv, a);
     if (a.ckpt.empty()) {
-        std::cerr << "usage: perfectgomoku_eval --ckpt <dir> "
+        std::cerr << "usage: alphagomoku_eval --ckpt <dir> "
                      "[--opponent random|blocker|greedy|ckpt] [--games N] [--sims N]"
                   << std::endl;
         return 1;
@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
         algo::Arena arena(acfg);
         const auto res = arena.play(neural, oppEval.get(), kind, rng);
 
-        std::cout << "PerfectGomokuCPP eval: ckpt=" << a.ckpt << " vs " << a.opponent
+        std::cout << "AlphaGomokuCPP eval: ckpt=" << a.ckpt << " vs " << a.opponent
                   << (kind == algo::OpponentKind::Neural ? ("(" + a.oppCkpt + ")") : "")
                   << " sims=" << a.sims << " games=" << res.games << " W/D/L=" << res.wins << "/"
                   << res.draws << "/" << res.losses << " score=" << std::fixed
