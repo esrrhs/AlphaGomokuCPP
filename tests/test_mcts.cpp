@@ -119,13 +119,20 @@ TEST(MCTSTest, RootPolicyAndPriors) {
     mcts.search(eval);
 
     EXPECT_EQ(mcts.rootVisits(), 60);
-    EXPECT_EQ(mcts.numChildrenOfRoot(), kCells - 1);
+    // Default candidateRadius = 2: 5x5 neighbourhood minus the center stone.
+    EXPECT_EQ(mcts.numChildrenOfRoot(), 24);
+
+    auto nearCenter = [](int pos) {
+        return std::abs(rowOf(pos) - 7) <= 2 && std::abs(colOf(pos) - 7) <= 2;
+    };
 
     const PolicyArray policy = mcts.rootPolicy(1.0f);
     double sum = 0.0;
     for (int pos = 0; pos < kCells; ++pos) {
         EXPECT_GE(policy[pos], 0.0f);
-        if (pos == cellIndex(7, 7)) EXPECT_FLOAT_EQ(policy[pos], 0.0f);
+        if (pos == cellIndex(7, 7) || !nearCenter(pos)) {
+            EXPECT_FLOAT_EQ(policy[pos], 0.0f);
+        }
         sum += policy[pos];
     }
     EXPECT_NEAR(sum, 1.0, 1e-4);
@@ -146,14 +153,32 @@ TEST(MCTSTest, RootPolicyAndPriors) {
     const PolicyArray priors = mcts.rootPriors();
     double priorSum = 0.0;
     for (int pos = 0; pos < kCells; ++pos) {
-        if (pos == cellIndex(7, 7)) {
+        if (pos == cellIndex(7, 7) || !nearCenter(pos)) {
             EXPECT_FLOAT_EQ(priors[pos], 0.0f);
         } else {
-            EXPECT_NEAR(priors[pos], 1.0f / 224.0f, 1e-5);
+            EXPECT_NEAR(priors[pos], 1.0f / 24.0f, 1e-5);
             priorSum += priors[pos];
         }
     }
     EXPECT_NEAR(priorSum, 1.0, 1e-4);
+}
+
+TEST(MCTSTest, CandidateRadiusZeroUsesAllLegalMoves) {
+    Board b;
+    b.play(cellIndex(7, 7));
+    algo::MCTSConfig cfg;
+    cfg.simulations = 4;
+    cfg.addRootNoise = false;
+    cfg.candidateRadius = 0;
+    algo::MCTS mcts(cfg);
+    mcts.reset(b);
+    UniformEvaluator eval;
+    mcts.search(eval);
+    EXPECT_EQ(mcts.numChildrenOfRoot(), kCells - 1);
+
+    const PolicyArray priors = mcts.rootPriors();
+    EXPECT_FLOAT_EQ(priors[cellIndex(7, 7)], 0.0f);
+    EXPECT_NEAR(priors[cellIndex(0, 0)], 1.0f / 224.0f, 1e-5);
 }
 
 TEST(MCTSTest, TemperatureSamplingIsLegal) {
@@ -184,6 +209,7 @@ TEST(MCTSTest, DirichletNoiseMixesPriors) {
         algo::MCTSConfig cfg;
         cfg.simulations = 1;
         cfg.addRootNoise = false;
+        cfg.candidateRadius = 0;  // test noise over all 225 moves on an empty board
         algo::MCTS mcts(cfg);
         mcts.reset(b, nullptr);
         UniformEvaluator eval;
@@ -196,6 +222,7 @@ TEST(MCTSTest, DirichletNoiseMixesPriors) {
     noiseCfg.addRootNoise = true;
     noiseCfg.dirichletAlpha = 0.3f;
     noiseCfg.dirichletEps = 0.25f;
+    noiseCfg.candidateRadius = 0;
     std::mt19937_64 rng(123);
     algo::MCTS noisy(noiseCfg);
     noisy.reset(b, &rng);

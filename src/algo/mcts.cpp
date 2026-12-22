@@ -108,7 +108,11 @@ void MCTS::applyEvaluation(const SearchLeaf& leaf, const PolicyArray& policy, fl
     }
 
     std::vector<int> moves;
-    leaf.state.legalMoves(moves);
+    if (cfg_.candidateRadius > 0) {
+        leaf.state.candidateMoves(moves, cfg_.candidateRadius);
+    } else {
+        leaf.state.legalMoves(moves);
+    }
     if (moves.empty()) {
         nodes_[leaf.node].expanded = true;
         nodes_[leaf.node].terminal = true;

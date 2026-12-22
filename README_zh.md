@@ -18,12 +18,12 @@
 
 - **规则引擎**（[board.h](src/gomoku/board.h)）：15×15 无禁手五子棋（连成五子及以上即胜），落子增量判胜并记录获胜连线、支持悔棋、满盘和棋、邻近候选点生成。
 - **特征编码**（[features.h](src/gomoku/features.h)）：从当前行棋方视角编码 3 个平面——己方棋子、对方棋子、上一步落点；训练时在线使用全部 8 种 D4 二面体对称做数据增强。
-- **搜索**（[mcts.h](src/algo/mcts.h)）：两阶段批处理 PUCT MCTS。一个批次内多盘棋同步推进，每步模拟把所有活跃棋局的叶子局面合并成**一次网络前向**。支持根节点 Dirichlet 噪声、温度采样、以访问次数作为策略目标、带终局判定的 negamax 价值回传。
+- **搜索**（[mcts.h](src/algo/mcts.h)）：两阶段批处理 PUCT MCTS。一个批次内多盘棋同步推进，每步模拟把所有活跃棋局的叶子局面合并成**一次网络前向**。支持根节点 Dirichlet 噪声、温度采样、以访问次数作为策略目标、带终局判定的 negamax 价值回传。默认将扩展限制在已有棋子周围 `candidateRadius = 2` 的邻域（可在 `MCTSConfig` 调整），把小预算集中在相关着法并显著缩小树体（约 24 个子节点而不是最多 225 个）。
 - **网络**（[model.h](src/torch_nn/model.h)）：残差 CNN，策略头输出 225 个 logits，价值头输出 tanh 标量。`--channels`、`--blocks`、`--value-hidden` 可调，默认 64 通道 / 4 残差块 / 128 价值隐藏层。
 - **训练**（[trainer.h](src/torch_nn/trainer.h)）：自对弈 → 环形回放池 → MCTS 访问策略交叉熵 + 终局结果 MSE；Adam + 权重衰减 + 梯度裁剪；每轮梯度步数可自动或固定。
 - **评测**（[arena.h](src/algo/arena.h)）：三级基线天梯——**random**（随机）、**blocker**（能立即成五就赢、对手四连就挡，否则随机）、**greedy**（窗口棋型打分），另支持与另一检查点对战（`--opponent ckpt --opp-ckpt ...`）；全部黑白互换并使用批处理 MCTS。训练中每 `--eval-every` 轮自动评测一次，按对手分别写入 `eval_vs_random.csv`、`eval_vs_blocker.csv`、`eval_vs_greedy.csv`，由 `tools/plot_eval.py` / `scripts/auto_plot.sh` 绘制曲线。
 - **检查点**：`model.pt` + `meta.txt`（轮次、网络结构、模拟次数、随机种子）；`--resume` 自动恢复结构并从下一轮继续；可选快照；CSV 记录 + 训练期间自动刷新曲线图。
-- **测试与 CI**：25 个 gtest 用例覆盖规则、特征、MCTS/自对弈/竞技场、网络与训练器；GitHub Actions 在 Linux/macOS/Windows 上编译测试，并执行训练/评测/续训端到端冒烟测试。
+- **测试与 CI**：26 个 gtest 用例覆盖规则、特征、MCTS/自对弈/竞技场、网络与训练器；GitHub Actions 在 Linux/macOS/Windows 上编译测试，并执行训练/评测/续训端到端冒烟测试。
 
 ---
 
@@ -34,7 +34,7 @@ pip install torch
 export CMAKE_PREFIX_PATH=$(python -c "import torch; print(torch.utils.cmake_prefix_path)")
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build --output-on-failure        # 25 项单测
+ctest --test-dir build --output-on-failure        # 26 项单测
 
 # 起步训练（scripts/run_cpu_mac.sh 提供了更轻量的 CPU 配方）
 ./build/perfectgomoku_train --updates 200 --games 16 --sims 64 --mb 128 \
@@ -89,6 +89,8 @@ Windows / Linux CUDA 启动脚本：[scripts/run_cuda.bat](scripts/run_cuda.bat)
 | `--no-augment` | 关 | 关闭随机 D4 对称增强 |
 | `--eval-every` / `--eval-games` / `--eval-sims` | 10 / 10 / 32 | 周期竞技场评测（0 关闭） |
 | `--eval-opponents` | `random,blocker,greedy` | 逗号分隔的评测对手列表，每个对手单独写 `eval_vs_<name>.csv` |
+| `--stop-greedy-score` | 0（关闭） | greedy 评测得分达到该值时自动停止训练（要求 `--eval-opponents` 含 greedy） |
+| `--stop-greedy-confirm` | 1 | 需要连续多少次 greedy 评测达到阈值才停止 |
 | `--snapshot-every` | 0 | 每 N 轮保存 `<out>/snapshots/u<update>/` |
 | `--backend` / `--torch-threads` | cpu / 1 | `cpu`、`cuda`、`mps`；PyTorch 算子线程数 |
 | `--seed` | 1 | 随机种子 |
@@ -137,6 +139,16 @@ scripts/         macOS CPU / Linux CUDA / Windows CUDA 启动与停止脚本、a
 
 - **提升棋力**：提高 `--sims`（64 → 200 → 400），增加轮数和每轮局数。由于 `--games` 同时是推理批宽，增大局数能更充分利用 CPU/GPU。
 - **GPU**：`--backend cuda --torch-threads 1 --games 128 --sims 128 --mb 512`（见 `scripts/run_cuda_linux.sh` / `scripts/run_cuda.bat`）。
+- **64×4 + sims128 并自动停止于击败 greedy**（GPU 机器加 `--backend cuda`；因 32×2 权重形状不兼容，使用全新输出目录从头训练）：
+  ```bash
+  ./build/perfectgomoku_train --updates 100000 \
+      --channels 64 --blocks 4 --value-hidden 128 \
+      --games 12 --sims 128 --mb 128 --epochs 2 \
+      --out ckpt_gomoku64 \
+      --eval-every 10 --eval-games 20 --eval-sims 128 --eval-opponents greedy \
+      --stop-greedy-score 0.60 --stop-greedy-confirm 2 --snapshot-every 20
+  ```
+  CUDA 上可把 `--games 128 --mb 512 --torch-threads 1` 放大。连续两次 20 局 greedy 评测 score ≥ 0.60 时自动停止。
 - **CPU**：`--torch-threads` 保持 1–2；批处理自对弈已在多局之间摊薄网络开销。轻量 CPU 配方（`--channels 32 --blocks 2 --value-hidden 64 --games 12 --sims 32 --eval-sims 16`，见 `scripts/run_cpu_mac.sh`）单轮速度约为默认 64×4 的 10 倍。
 - **冒烟 / CI**：`--channels 16 --blocks 1 --value-hidden 16 --max-plies 20 --sims 6` 在 CPU 上单轮远低于 1 秒。
 

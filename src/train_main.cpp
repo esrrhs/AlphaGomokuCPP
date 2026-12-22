@@ -63,6 +63,8 @@ struct Args {
     int evalGames = 10;
     int evalSims = 32;
     std::string evalOpponents = "random,blocker,greedy";
+    float stopGreedyScore = 0.0f;  // >0: stop once eval score vs greedy reaches this
+    int stopGreedyConfirm = 1;     // consecutive greedy evals needed to stop
     int snapshotEvery = 0;
     bool augment = true;
 };
@@ -117,6 +119,8 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.evalGames = argInt("--eval-games", a.evalGames);
     a.evalSims = argInt("--eval-sims", a.evalSims);
     a.evalOpponents = argStr("--eval-opponents", a.evalOpponents);
+    a.stopGreedyScore = argFloat("--stop-greedy-score", a.stopGreedyScore);
+    a.stopGreedyConfirm = argInt("--stop-greedy-confirm", a.stopGreedyConfirm);
     a.snapshotEvery = argInt("--snapshot-every", a.snapshotEvery);
     if (hasFlag("--no-augment")) a.augment = false;
 }
@@ -227,6 +231,15 @@ int main(int argc, char** argv) {
             !parseEvalOpponents(a.evalOpponents, a.out, evalOpponents)) {
             return 1;
         }
+        bool hasGreedyEval = false;
+        for (const auto& opp : evalOpponents) {
+            if (opp.kind == algo::OpponentKind::Greedy) hasGreedyEval = true;
+        }
+        if (a.stopGreedyScore > 0.0f && !hasGreedyEval) {
+            std::cerr << "--stop-greedy-score requires greedy in --eval-opponents"
+                      << std::endl;
+            return 1;
+        }
 
         std::mt19937_64 rng(a.seed);
 
@@ -274,6 +287,7 @@ int main(int argc, char** argv) {
                   << (a.resume.empty() ? "" : (" resume=" + a.resume)) << std::endl;
 
         const int lastUpdate = startUpdate + a.updates - 1;
+        int greedyPassStreak = 0;
         for (int update = startUpdate; update <= lastUpdate; ++update) {
             const auto t0 = std::chrono::steady_clock::now();
 
@@ -309,6 +323,7 @@ int main(int argc, char** argv) {
                       << " tot=" << fmt(totalLoss, 3) << ") time=" << fmt(secs, 2) << "s ("
                       << fmt(newPositions / std::max(secs, 1e-6), 0) << " pos/s)" << std::endl;
 
+            bool stopRequested = false;
             if (a.evalEvery > 0 && (update % a.evalEvery == 0 || update == lastUpdate)) {
                 for (const auto& opp : evalOpponents) {
                     algo::ArenaConfig acfg;
@@ -325,6 +340,24 @@ int main(int argc, char** argv) {
                               << res.draws << "/" << res.losses
                               << " score=" << fmt(res.score, 3)
                               << " avg_plies=" << fmt(res.avgPlies, 1) << std::endl;
+                    if (opp.kind == algo::OpponentKind::Greedy &&
+                        a.stopGreedyScore > 0.0f) {
+                        if (res.score >= a.stopGreedyScore) {
+                            ++greedyPassStreak;
+                        } else {
+                            greedyPassStreak = 0;
+                        }
+                        const int need = std::max(1, a.stopGreedyConfirm);
+                        if (greedyPassStreak >= need) {
+                            stopRequested = true;
+                            std::cout << "    [stop] greedy score " << fmt(res.score, 3)
+                                      << " >= " << fmt(a.stopGreedyScore, 3)
+                                      << " for " << greedyPassStreak << "/" << need
+                                      << " consecutive evals at update " << update
+                                      << std::endl;
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -335,6 +368,7 @@ int main(int argc, char** argv) {
             }
 
             torch_nn::saveCheckpoint(net, a.out, update, a.sims, a.seed);
+            if (stopRequested) break;
         }
     } catch (const std::exception& e) {
         std::cerr << "fatal: " << e.what() << std::endl;

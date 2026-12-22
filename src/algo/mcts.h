@@ -30,6 +30,11 @@ struct MCTSConfig {
     float dirichletAlpha = 0.3f;
     float dirichletEps = 0.25f;
     bool addRootNoise = false;
+    // Restrict MCTS expansion to empty cells within this Chebyshev radius of
+    // an existing stone (0 = all legal empty cells). Radius 2 is the standard
+    // Gomoku candidate filter: it focuses a small simulation budget on
+    // locally relevant moves and avoids allocating ~225 children per node.
+    int candidateRadius = 2;
 };
 
 // Two-phase PUCT node returned by selectLeaf(). The two-phase interface lets
