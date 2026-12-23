@@ -17,7 +17,7 @@ jobs:
           - name: Ubuntu Linux (GCC)
             os: ubuntu-latest
           - name: macOS (AppleClang / CPU)
-            os: macos-15
+            os: macos-26-intel
           - name: Windows (MSVC / CPU)
             os: windows-latest
 
