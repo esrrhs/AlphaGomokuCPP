@@ -8,9 +8,7 @@
 #include <sstream>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
+#ifndef _WIN32
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
@@ -241,6 +239,7 @@ public:
     void newGame() {}
     int beginGame() { return -1; }
     int turn(int) { return -1; }
+    void setTurnMs(int) {}
 };
 
 #endif
