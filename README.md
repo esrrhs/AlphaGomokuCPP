@@ -1,6 +1,12 @@
 # AlphaGomokuCPP
 
-A pure C++20 + LibTorch 15×15 freestyle Gomoku AI. **Its training algorithm matches the sibling project [PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP) (PerfectDou-style PPO); only the model (residual CNN Actor/Critic) and the game (Gomoku) differ.**
+[![CI](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](CMakeLists.txt)
+[![LibTorch](https://img.shields.io/badge/LibTorch-PyTorch%20C%2B%2B-EE4C2C.svg)](https://pytorch.org/cppdocs/)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](.github/workflows/ci.yml)
+
+A pure C++20 + LibTorch 15×15 freestyle Gomoku AI trained with on-policy PPO Actor-Critic (residual CNN), hierarchical historical-opponent league, and perfect-information oracle difference rewards.
 
 [中文 README](README_zh.md)
 
@@ -10,22 +16,22 @@ A pure C++20 + LibTorch 15×15 freestyle Gomoku AI. **Its training algorithm mat
 
 - **Board & rules** (`src/gomoku/board.*`): 15×15 freestyle, five or more in a row horizontally/vertically/diagonally wins, full-board draw; incremental win detection.
 - **Features** (`src/gomoku/features.*`): three `15×15` side-to-move planes — own stones, opponent stones, opponent last move (one-hot).
-- **PPO models** (`src/torch_nn/ppo_models.*`): separate **Actor** (policy, 225 logits, illegal cells masked to `-1e9`) and **Critic** (value) residual CNNs (default `64×4`, final linear layer of both zero-initialized, matching PerfectPaoCPP/PerfectDou's separate Actor and Critic).
+- **PPO models** (`src/torch_nn/ppo_models.*`): separate **Actor** (policy, 225 logits, illegal cells masked to `-1e9`) and **Critic** (value) residual CNNs (default `64×4`, final linear layer of both zero-initialized).
 - **PPO learner** (`src/torch_nn/ppo_learner.*`): separate Adam optimizers; clipped surrogate policy loss + entropy bonus; clipped critic MSE; gradient clipping `0.5 / 5.0`; fixed lr/ent with per-epoch average approximate-KL early stop (`> 1.5 × --target-kl`); `--epochs` passes over minibatches of `--mb`.
-- **Rollout / league** (`src/algo/rollout.*`): `--threads` concurrent rollout workers, all active games advance in lockstep with per-seat streams (Black/White). Per game, league selection mirrors the sibling project:
+- **Rollout / league** (`src/algo/rollout.*`): `--threads` concurrent rollout workers, all active games advance in lockstep with per-seat streams (Black/White). Per game, opponent selection uses a mixed league:
   - `--historical-prob` (default 0.2): one seat plays a frozen historical Actor snapshot (70% recent rolling pool / 30% geometric archive);
   - `--rule-opponent-prob` (default 0.15): one seat plays the greedy window-scoring rule agent;
-  - `--search-opp-prob` (default 0): one seat plays an MCTS search opponent (Gomoku counterpart of PIMC seats; configure with `--search-opp-sims`);
+  - `--search-opp-prob` (default 0): one seat plays an MCTS search opponent (configure with `--search-opp-sims`);
   - otherwise pure self-play (both seats current network).
   Frozen/rule/search seats produce no training samples; current-network seats record transitions, and GAE chains within `(game, seat)` trajectories. Every `--pool-every` updates the current Actor is snapshotted into the recent ring (`--pool-size`) and a geometrically spaced archive (`--archive-size`, powers of two / every 100 updates). The pool is saved/restored with checkpoints (`hist_pool/`).
-- **Perfect-information oracle reward** (Gomoku analogue of PerfectDou's minimum-steps oracle): for each seat `dist = minimum empty cells in any unblocked 5-cell window`, `adv(seat) = dist(seat) - dist(opponent)`; after each move the acting seat receives `(lastAdv - curAdv) × --oracle-coef` (default 0.2), plus terminal `+1/-1/0`.
+- **Perfect-information oracle reward** (minimum-steps-to-five difference reward): for each seat `dist = minimum empty cells in any unblocked 5-cell window`, `adv(seat) = dist(seat) - dist(opponent)`; after each move the acting seat receives `(lastAdv - curAdv) × --oracle-coef` (default 0.2), plus terminal `+1/-1/0`.
 - **GAE / PPO** (`src/algo/ppo.*`, `src/torch_nn/tensor_bridge.*`): `gamma=1.0`, `lambda=0.95`; GAE chained per `gameId` (unique per game/seat); global advantage normalization; PPO clipped surrogate + entropy, critic `0.5 * vfCoef * (v-ret)^2` (`vfCoef=0.5`).
 - **Periodic evaluation & curves**:
   - training-progress comparison: every `--eval-every` updates (local recipe 50) the current Actor plays `--eval-games` (100) color-swapped games vs the **greedy rule agent** (greedy argmax, no search, async), appending `eval_vs_greedy.csv` and saving `eval_snapshots/u<N>/actor.pt`;
   - strong external baseline: every `--external-eval-every` updates (local recipe 250, low frequency) the current Actor plays `--external-eval-games` (30) games vs the strong external **Rapfi** engine (NNUE via Piskvork-protocol subprocess, 300ms/move by default), appending `eval_vs_rapfi.csv`;
   - training metrics: per-update rows appended to `train_metrics.csv` (losses, entropy, KL, clip fraction, avg plies, opponent mix, etc.);
   - `scripts/auto_plot.sh` watches these CSVs and refreshes `eval_curves.png` (greedy + Rapfi) and `train_curves.png` (PPO training curves).
-- **Checkpoints** (aligned with the sibling): `actor.pt`, `critic.pt`, `opt.pt`, `meta.txt`, `hist_pool/`; `--resume <dir>` restores models/optimizer/historical pool and continues at `meta.update + 1`. Training never auto-stops; it runs until `--updates` (final absolute update index, default 100000) or manual termination.
+- **Checkpoints**: `actor.pt`, `critic.pt`, `opt.pt`, `meta.txt`, `hist_pool/`; `--resume <dir>` restores models/optimizer/historical pool and continues at `meta.update + 1`. Training never auto-stops; it runs until `--updates` (final absolute update index, default 100000) or manual termination.
 - **Tests & CI**: 30 gtest cases covering board/features/MCTS/legacy components/PPO models/learner/GAE/rollout league/Actor evaluation; GitHub Actions builds/tests on Linux/macOS/Windows and runs a PPO train/eval/resume smoke test.
 
 ## Build
@@ -64,7 +70,7 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
     --snapshot-every 50 --seed 1
 ```
 
-On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recipe); GPU only accelerates learning/inference and does not change the training algorithm. Note `--updates` is the absolute final update index (resuming continues from `meta.update + 1`). To resume, repeat the command with `--resume ckpt_ppo64` (requires `actor.pt/critic.pt/opt.pt/meta.txt`).
+On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048`; GPU only accelerates learning/inference and does not change the training algorithm. Note `--updates` is the absolute final update index (resuming continues from `meta.update + 1`). To resume, repeat the command with `--resume ckpt_ppo64` (requires `actor.pt/critic.pt/opt.pt/meta.txt`).
 
 ## Standalone evaluation
 
@@ -81,7 +87,7 @@ On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recip
     --csv ckpt_ppo64/eval_manual.csv --update 999
 ```
 
-## Alignment with PerfectPaoCPP
+## Training Details
 
 | Item | Implementation |
 |---|---|
@@ -93,7 +99,6 @@ On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recip
 | Oracle dense reward | Perfect-information distance-to-five difference advantage reward with constant `0.2` coefficient |
 | Evaluation | Periodic comparison vs rule agent (greedy argmax, no search) + low-frequency external Rapfi eval; also logs per-update training metrics and auto-refreshes training/eval curves |
 | Checkpoints | `actor.pt` / `critic.pt` / `opt.pt` / `meta.txt` / `hist_pool/`; resume restores optimizer and pool |
-| Only differences | Model (15×15 residual CNN Actor/Critic) and game (Gomoku rules/features/distance-to-five oracle); local CPU uses `--games 32` instead of 256 because the 64×4 CNN is much heavier (algorithm/hyperparameters unchanged) |
 
 ### Key flags
 
@@ -110,7 +115,7 @@ On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recip
 | `--gamma` / `--lambda` / `--target-kl` | 1.0 / 0.95 / 0.03 | GAE and KL early stopping |
 | `--oracle-reward` / `--no-oracle-reward` / `--oracle-coef` | on / — / 0.2 | Perfect-information oracle difference reward |
 | `--pool-size` / `--archive-size` / `--pool-every` | 16 / 16 / 20 | Historical pool sizes and snapshot cadence |
-| `--historical-prob` / `--rule-opponent-prob` / `--search-opp-prob` | 0.2 / 0.15 / 0.0 | League opponent probabilities (search = MCTS opponent, PIMC counterpart) |
+| `--historical-prob` / `--rule-opponent-prob` / `--search-opp-prob` | 0.2 / 0.15 / 0.0 | League opponent probabilities (search = MCTS opponent) |
 | `--search-opp-sims` | 60 | MCTS simulations per move for optional search opponent |
 | `--seed` / `--out` / `--resume` | 1 / ckpt_long / empty | Seed, output directory, resume directory |
 | `--snapshot-every` | 50 | Full checkpoint cadence |
@@ -155,7 +160,7 @@ src/
                  legacy AlphaZero selfplay/arena/replay kept for MCTS search opponent & tests
   torch_nn/      PPO Actor/Critic, PPO learner, tensor bridge, eval/checkpoints;
                  legacy GomokuNet/trainer kept for MCTS search opponent & tests
-  train_main.cpp PPO training entry (aligned with PerfectPaoCPP)
+  train_main.cpp PPO training entry
   eval_main.cpp  standalone PPO Actor evaluation entry
 tests/           gtest suite (30 tests)
 tools/           plot_eval.py (CSV -> PNG curves)

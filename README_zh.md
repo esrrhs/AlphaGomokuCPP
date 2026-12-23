@@ -1,6 +1,12 @@
 # AlphaGomokuCPP
 
-纯 C++20 + LibTorch 实现的 15×15 无禁手五子棋 AI：**训练算法与兄弟项目 [PerfectPaoCPP](https://github.com/esrrhs/PerfectPaoCPP)（PerfectDou 系 PPO）保持一致，仅模型（残差 CNN Actor/Critic）与棋局（五子棋）不同。**
+[![CI](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](CMakeLists.txt)
+[![LibTorch](https://img.shields.io/badge/LibTorch-PyTorch%20C%2B%2B-EE4C2C.svg)](https://pytorch.org/cppdocs/)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](.github/workflows/ci.yml)
+
+纯 C++20 + LibTorch 实现的 15×15 无禁手五子棋 AI，采用 On-policy PPO Actor-Critic（残差 CNN）、历史对手池联赛与完美信息 oracle 差分奖励进行训练。
 
 [English README](README.md)
 
@@ -10,22 +16,22 @@
 
 - **棋盘与规则**（`src/gomoku/board.*`）：15×15 无禁手，横竖斜连续 ≥5 子胜，满盘和棋；增量判胜与合法点生成。
 - **状态特征**（`src/gomoku/features.*`）：从当前行棋方视角编码 3 个 `15×15` 平面——己方棋子、对方棋子、对手上一步（one-hot）。
-- **PPO 模型**（`src/torch_nn/ppo_models.*`）：独立的 **Actor**（策略，225 logits，非法点 mask 为 `-1e9`）与 **Critic**（局面价值），均为残差 CNN（默认 `64×4`，策略/价值头最终线性层零初始化，初始策略对合法点均匀、初始价值为 0）。这与兄弟项目的独立 Actor/Critic 结构一致。
+- **PPO 模型**（`src/torch_nn/ppo_models.*`）：独立的 **Actor**（策略，225 logits，非法点 mask 为 `-1e9`）与 **Critic**（局面价值），均为残差 CNN（默认 `64×4`，策略/价值头最终线性层零初始化，初始策略对合法点均匀、初始价值为 0）。
 - **PPO 训练器**（`src/torch_nn/ppo_learner.*`）：独立 Adam（actor/critic）；策略裁剪 surrogate + 熵正则、critic MSE、actor/critic 梯度裁剪（`0.5 / 5.0`）；固定 `lr` 与 `ent`，按 epoch 平均近似 KL 提前停止（`> 1.5 × --target-kl`）；每轮从 `--mb` 切 minibatch，`--epochs` 轮。
 - **Rollout / 联赛**（`src/algo/rollout.*`）：`--threads` 个并发 rollout worker，所有活跃棋局按座位（黑/白两条轨迹流）推进；每局按概率选择：
   - `--historical-prob`（默认 0.2）：一个座位对战历史池冻结 Actor 快照（70% recent 滚动池 / 30% archive 几何归档）；
   - `--rule-opponent-prob`（默认 0.15）：一个座位对战规则 Agent（`greedy` 窗口棋型打分）；
-  - `--search-opp-prob`（默认 0）：一个座位对战 MCTS 搜索对手（对应兄弟项目的 PIMC 搜索座位，可用 `--search-opp-sims` 设置模拟次数）；
+  - `--search-opp-prob`（默认 0）：一个座位对战 MCTS 搜索对手（可用 `--search-opp-sims` 设置模拟次数）；
   - 其余为纯自对弈（双方当前网络）。
   历史/规则/搜索座位只走棋、不产生训练样本；当前网络两个座位都会记录样本（按 `(game, seat)` 分离轨迹，GAE 在同一座位内链式回溯）。`--pool-every` 轮末把当前 Actor 推入池：recent 环形池（`--pool-size`）与几何归档 archive（`--archive-size`，2 的幂/每 100 轮）；池随检查点保存/恢复（`hist_pool/`）。
-- **完美信息 oracle 奖励**（五子棋对应 PerfectDou 的“最少剩几步”）：对每个座位计算 `dist = 任意未被对手封堵的 5 连窗口中最少空位数`，`adv(seat) = dist(seat) - dist(opponent)`；每步走子后该座位获得 `(lastAdv - curAdv) × --oracle-coef`（默认 0.2）的差分密集奖励；终局再叠加 `+1/-1/0`。
+- **完美信息 oracle 奖励**（基于“距离成五最少空位”的差分奖励）：对每个座位计算 `dist = 任意未被对手封堵的 5 连窗口中最少空位数`，`adv(seat) = dist(seat) - dist(opponent)`；每步走子后该座位获得 `(lastAdv - curAdv) × --oracle-coef`（默认 0.2）的差分密集奖励；终局再叠加 `+1/-1/0`。
 - **GAE / PPO 目标**（`src/algo/ppo.*`、`src/torch_nn/tensor_bridge.*`）：`gamma=1.0`、`lambda=0.95`；按 `gameId`（每局每座位唯一）链式计算 GAE；全局优势归一化；策略交叉熵变为 PPO clipped surrogate + 熵奖励，critic 为 `0.5 * vfCoef * (v-ret)^2`（`vfCoef=0.5`）。
 - **周期评测与曲线**：
   - 训练进度对比：每 `--eval-every` 轮（本地配方 50）异步让当前 Actor 贪心 argmax 对战 **greedy 规则 Agent**（`--eval-games 100`，黑白互换、无搜索），写 `eval_vs_greedy.csv` 并保存 `eval_snapshots/u<N>/actor.pt`；
   - 外部强力基准：每 `--external-eval-every` 轮（本地配方 250，低频）让当前 Actor 贪心 argmax 对战外部强力引擎 **Rapfi**（NNUE，Piskvork 协议子进程，默认 300ms/步，`--external-eval-games 30`），写 `eval_vs_rapfi.csv`；
   - 训练指标：每轮追加写入 `train_metrics.csv`（loss、entropy、KL、clip frac、平均步数、对手分布等）；
   - `scripts/auto_plot.sh` 监听这些 CSV，自动刷新 `eval_curves.png`（greedy + Rapfi 对比）与 `train_curves.png`（自身训练曲线）。
-- **检查点**（对齐兄弟项目）：`actor.pt`、`critic.pt`、`opt.pt`、`meta.txt`、`hist_pool/`；`--resume <dir>` 恢复模型/优化器/历史池并从 `meta.update + 1` 继续。训练不会自动停止，持续到 `--updates` 指定的**最终轮次编号**（默认 100000，可设很大）或手动停止。
+- **检查点**：`actor.pt`、`critic.pt`、`opt.pt`、`meta.txt`、`hist_pool/`；`--resume <dir>` 恢复模型/优化器/历史池并从 `meta.update + 1` 继续。训练不会自动停止，持续到 `--updates` 指定的**最终轮次编号**（默认 100000，可设很大）或手动停止。
 - **测试与 CI**：30 个 gtest 用例覆盖棋盘/特征/MCTS/旧组件/PPO 模型/PPO learner/GAE/rollout 联赛/Actor 评测；GitHub Actions 在 Linux/macOS/Windows 上编译测试并执行 PPO 训练/评测/续训端到端冒烟测试。
 
 ## 构建
@@ -64,7 +70,7 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
     --snapshot-every 50 --seed 1
 ```
 
-CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（脚本配方参考兄弟项目）；GPU 只加速学习/推理，训练算法与 CPU 完全一致。注意 `--updates` 是最终轮次编号（续训时从 `meta.txt` 的 update + 1 继续）。
+CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`；GPU 只加速学习/推理，训练算法与 CPU 完全一致。注意 `--updates` 是最终轮次编号（续训时从 `meta.txt` 的 update + 1 继续）。
 
 续训只需重复同一命令并加 `--resume ckpt_ppo64`（历史池、优化器、轮次自动恢复）；`--resume` 目录中需有 `actor.pt/critic.pt/opt.pt/meta.txt`。
 
@@ -83,7 +89,7 @@ CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（�
     --csv ckpt_ppo64/eval_manual.csv --update 999
 ```
 
-## 与兄弟项目 PerfectPaoCPP 对齐的训练细节
+## 训练细节
 
 | 项目 | 实现 |
 |---|---|
@@ -95,7 +101,6 @@ CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（�
 | Oracle 密集奖励 | 完美信息“距离成五最少空位”差分优势奖励，系数恒定 `0.2` |
 | 评测 | 规则 Agent（greedy 贪心 argmax、无搜索）周期对比 + 低频外部 Rapfi 评测；同时记录 `train_metrics.csv` 训练曲线并自动绘图 |
 | 检查点 | `actor.pt` / `critic.pt` / `opt.pt` / `meta.txt` / `hist_pool/`；续训恢复优化器与历史池 |
-| 与兄弟项目不同之处 | 仅有模型结构（15×15 残差 CNN Actor/Critic）与棋局（五子棋规则/特征/距离成五 oracle）；以及本地 CPU 因 64×4 CNN 较重而将 `--games` 从 256 缩到 32（算法/超参不变） |
 
 ### 主要参数
 
@@ -112,7 +117,7 @@ CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（�
 | `--gamma` / `--lambda` / `--target-kl` | 1.0 / 0.95 / 0.03 | GAE 与 KL 早停 |
 | `--oracle-reward` / `--no-oracle-reward` / `--oracle-coef` | 开 / — / 0.2 | 完美信息 oracle 差分密集奖励 |
 | `--pool-size` / `--archive-size` / `--pool-every` | 16 / 16 / 20 | 历史对手池规模与快照频率 |
-| `--historical-prob` / `--rule-opponent-prob` / `--search-opp-prob` | 0.2 / 0.15 / 0.0 | 联赛对手概率（搜索对手即 MCTS 座位，对应 PIMC） |
+| `--historical-prob` / `--rule-opponent-prob` / `--search-opp-prob` | 0.2 / 0.15 / 0.0 | 联赛对手概率（搜索对手即 MCTS 座位） |
 | `--search-opp-sims` | 60 | 可选 MCTS 搜索对手每题模拟次数 |
 | `--seed` / `--out` / `--resume` | 1 / ckpt_long / 空 | 随机种子、输出目录、续训目录 |
 | `--snapshot-every` | 50 | 每 N 轮保存完整检查点（默认 50） |
@@ -157,7 +162,7 @@ src/
                  另保留旧 AlphaZero selfplay/arena/replay 供 MCTS 搜索对手与单测使用
   torch_nn/      PPO Actor/Critic、PPO learner、tensor bridge、评测/检查点；
                  另保留旧 GomokuNet/trainer 供 MCTS 搜索对手与单测使用
-  train_main.cpp PPO 训练主循环（对齐 PerfectPaoCPP）
+  train_main.cpp PPO 训练主循环
   eval_main.cpp  PPO Actor 独立评测入口
 tests/           gtest 单测（棋盘/特征/MCTS/PPO 等 30 项）
 tools/           plot_eval.py（CSV → PNG 曲线）
@@ -168,6 +173,6 @@ scripts/         run_cuda_linux.sh / run_cuda.bat / run_cpu_mac.sh / auto_plot.s
 ## 小贴士
 
 - **本地 CPU 64×4**：残差 CNN 64×4 在双核 CPU 上学习阶段较慢；本地配方采用 `--threads 2 --torch-threads 1 --games 32 --epochs 1 --lr 1.1e-4 --snapshot-every 50`，并设置 `OMP_NUM_THREADS=1`，用 `scripts/auto_plot.sh ckpt_ppo64` 自动刷新曲线。
-- **GPU**：换 `--backend cuda` 后可把 `--threads 16 --games 768 --mb 2048` 放大（与兄弟项目 bat/README 配方一致）；其余训练细节不变。
+- **GPU**：换 `--backend cuda` 后可把 `--threads 16 --games 768 --mb 2048` 放大；其余训练细节不变。
 - **不兼容旧 AlphaZero 检查点**：`ckpt_gomoku64` 中的 `model.pt` 是旧 AlphaZero 单网络格式，不能作为 PPO 的 `actor.pt/critic.pt` 续训；PPO 使用新的输出目录。
 - **外部 Rapfi**：`eval_vs_rapfi.csv` 初始几批评测分数大概率接近 0（Rapfi 即使每步 300ms 也很强），随着 PPO 训练后期再看趋势。
