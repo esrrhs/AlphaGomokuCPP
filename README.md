@@ -55,22 +55,24 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
 
 ```bash
 ./build/alphagomoku_train \
-    --backend cpu --threads 2 --torch-threads 1 \
+    --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
-    --channels 64 --blocks 4 --value-hidden 128 \
-    --games 32 --epochs 1 --mb 2048 --lr 1.1e-4 \
+    --channels 32 --blocks 3 --value-hidden 64 \
+    --games 128 --epochs 1 --mb 512 --lr 3e-4 \
     --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
-    --oracle-reward --oracle-coef 0.2 \
+    --oracle-reward --oracle-coef 0.05 \
     --pool-size 16 --archive-size 16 --pool-every 20 \
-    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
-    --out ckpt_ppo64 \
+    --historical-prob 0.10 --rule-opponent-prob 0.20 --search-opp-prob 0.0 \
+    --out ckpt_ppo32 \
     --eval-every 50 --eval-games 100 \
-    --external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 \
+    --external-eval-every 500 --external-eval-games 30 --external-eval-turn-ms 300 \
     --external-engine-dir .external/rapfi_dist --external-engine-exe pbrain-rapfi \
     --snapshot-every 50 --seed 1
 ```
 
-On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048`; GPU only accelerates learning/inference and does not change the training algorithm. Note `--updates` is the absolute final update index (resuming continues from `meta.update + 1`). To resume, repeat the command with `--resume ckpt_ppo64` (requires `actor.pt/critic.pt/opt.pt/meta.txt`).
+> Local CPU recipe note: the earlier 64×4 + `--games 32 --mb 2048` setup produced only ~850 samples and a single gradient step per update (KL≈0.002); the net regressed after `u4000` and never beat greedy. The recipe now uses a **32×3** net so each update can afford `--games 128` (~9.5k samples, ~19 gradient steps at `--mb 512`), with oracle diff coefficient lowered to 0.05, historical pool to 0.10 and greedy rule opponent raised to 0.20 (defense teacher). PPO/GAE/league/oracle semantics stay identical to the sibling project; only the local scale changes.
+
+On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recipe); GPU only accelerates learning/inference and does not change the training algorithm. Note `--updates` is the absolute final update index (resuming continues from `meta.update + 1`). To resume, repeat the command with `--resume ckpt_ppo32` (requires `actor.pt/critic.pt/opt.pt/meta.txt`).
 
 ## Standalone evaluation
 

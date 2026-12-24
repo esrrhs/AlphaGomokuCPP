@@ -1,7 +1,9 @@
 #!/bin/bash
-# Local CPU recipe: 64x4 CNN PPO, aligned with the sibling PerfectPaoCPP CPU
-# recipe (2 rollout threads + single-core learn, OMP=1, fixed lr with KL early
-# stop). Output: ckpt_ppo64/
+# Local CPU recipe: 32x3 CNN PPO, aligned with the sibling PerfectPaoCPP CPU
+# recipe (2 rollout threads, OMP=1, fixed lr with KL early stop). A smaller net
+# is used so each update can afford many more games (128) and real gradient
+# steps (mb 512 -> ~19 steps), which the 64x4 local run lacked.
+# Output: ckpt_ppo32/
 set -u
 cd "$(dirname "$0")/.."
 
@@ -9,7 +11,7 @@ export DYLD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.pat
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 
-OUT_DIR=ckpt_ppo64
+OUT_DIR=ckpt_ppo32
 mkdir -p "$OUT_DIR/logs"
 LOG="$OUT_DIR/logs/train_$(date +%Y%m%d_%H%M%S).log"
 echo "$LOG" > "$OUT_DIR/current_train_log.txt"
@@ -26,18 +28,18 @@ fi
 
 EXT_EVAL_FLAG=""
 if [ -f .external/rapfi_dist/pbrain-rapfi ]; then
-    EXT_EVAL_FLAG="--external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist"
+    EXT_EVAL_FLAG="--external-eval-every 500 --external-eval-games 30 --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist"
 fi
 
 nice -n 10 ./build/alphagomoku_train \
-    --backend cpu --threads 2 --torch-threads 1 \
+    --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
-    --channels 64 --blocks 4 --value-hidden 128 \
-    --games 32 --epochs 1 --mb 2048 --lr 1.1e-4 \
+    --channels 32 --blocks 3 --value-hidden 64 \
+    --games 128 --epochs 1 --mb 512 --lr 3e-4 \
     --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
-    --oracle-reward --oracle-coef 0.2 \
+    --oracle-reward --oracle-coef 0.05 \
     --pool-size 16 --archive-size 16 --pool-every 20 \
-    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
+    --historical-prob 0.10 --rule-opponent-prob 0.20 --search-opp-prob 0.0 \
     --out "$OUT_DIR" $RESUME_FLAG \
     --eval-every 50 --eval-games 100 \
     $EXT_EVAL_FLAG \

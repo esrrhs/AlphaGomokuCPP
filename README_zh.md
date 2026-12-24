@@ -55,24 +55,26 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
 
 ```bash
 ./build/alphagomoku_train \
-    --backend cpu --threads 2 --torch-threads 1 \
+    --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
-    --channels 64 --blocks 4 --value-hidden 128 \
-    --games 32 --epochs 1 --mb 2048 --lr 1.1e-4 \
+    --channels 32 --blocks 3 --value-hidden 64 \
+    --games 128 --epochs 1 --mb 512 --lr 3e-4 \
     --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
-    --oracle-reward --oracle-coef 0.2 \
+    --oracle-reward --oracle-coef 0.05 \
     --pool-size 16 --archive-size 16 --pool-every 20 \
-    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
-    --out ckpt_ppo64 \
+    --historical-prob 0.10 --rule-opponent-prob 0.20 --search-opp-prob 0.0 \
+    --out ckpt_ppo32 \
     --eval-every 50 --eval-games 100 \
-    --external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 \
+    --external-eval-every 500 --external-eval-games 30 --external-eval-turn-ms 300 \
     --external-engine-dir .external/rapfi_dist --external-engine-exe pbrain-rapfi \
     --snapshot-every 50 --seed 1
 ```
 
-CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`；GPU 只加速学习/推理，训练算法与 CPU 完全一致。注意 `--updates` 是最终轮次编号（续训时从 `meta.txt` 的 update + 1 继续）。
+> 本地 CPU 配方说明：早先用 64×4 + `--games 32 --mb 2048` 时每轮只产生约 850 个样本、仅 1 个梯度步（KL≈0.002），网络在 `u4000` 后反而退化且始终赢不了 greedy。现在改成 **32×3** 的小网络换取更大的批量：`--games 128` 每轮约 9.5k 样本、`--mb 512` 约 19 个梯度步，同时把 oracle 差分系数降到 0.05、历史池降到 0.10、greedy 规则对手提高到 0.20（防守老师）。算法与超参（PPO/GAE/联赛/oracle）仍与兄弟项目一致，只改本地训练规模。
 
-续训只需重复同一命令并加 `--resume ckpt_ppo64`（历史池、优化器、轮次自动恢复）；`--resume` 目录中需有 `actor.pt/critic.pt/opt.pt/meta.txt`。
+CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（脚本配方参考兄弟项目）；GPU 只加速学习/推理，训练算法与 CPU 完全一致。注意 `--updates` 是最终轮次编号（续训时从 `meta.txt` 的 update + 1 继续）。
+
+续训只需重复同一命令并加 `--resume ckpt_ppo32`（历史池、优化器、轮次自动恢复）；`--resume` 目录中需有 `actor.pt/critic.pt/opt.pt/meta.txt`。
 
 ## 独立评测
 
