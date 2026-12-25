@@ -13,6 +13,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -68,6 +69,9 @@ public:
             close(outPipe[0]);
             close(outPipe[1]);
             if (chdir(engineDir.c_str()) != 0) _exit(126);
+            // The trainer runs at low priority (nice 10); give the engine normal
+            // priority so its per-move time budget is not starved by training.
+            setpriority(PRIO_PROCESS, 0, 0);
             std::string exeArg = "./" + engineExe;
             execl(exeArg.c_str(), exeArg.c_str(), "--config=config.toml", (char*)nullptr);
             _exit(127);
@@ -80,7 +84,10 @@ public:
         sendLine("INFO RULE 0");
         sendLine("INFO TIMEOUT_TURN " + std::to_string(std::max(1, turnMs)));
         sendLine("INFO TIMEOUT_MATCH 0");
-        sendLine("INFO TIME_LEFT 2147483647");
+        // A huge TIME_LEFT makes engines allocate near-unbounded per-move time
+        // (they divide the remaining match time by the expected move count), so
+        // keep it proportional to the per-move budget.
+        sendLine("INFO TIME_LEFT " + std::to_string(std::max(10000, turnMs_ * 20)));
     }
 
     ~PiskvorkProcess() {
@@ -113,19 +120,22 @@ public:
 
     void newGame() {
         sendLine("START 15");
-        waitForOk(15000);
+        // Model loading can be slow when the trainer saturates the CPU.
+        waitForOk(60000);
     }
 
     int beginGame() {
         sendLine("BEGIN");
-        return waitForMove(20000);
+        return waitForMove(60000);
     }
 
     int turn(int opponentCell) {
         const int c = gomoku::colOf(opponentCell);
         const int r = gomoku::rowOf(opponentCell);
         sendLine("TURN " + std::to_string(c) + "," + std::to_string(r));
-        return waitForMove(turnMs_ + 15000);
+        // Generous wall-clock margin: the trainer keeps the CPU busy, so the
+        // engine's own time budget can stretch a lot in wall-clock terms.
+        return waitForMove(turnMs_ + 60000);
     }
 
     void setTurnMs(int ms) { turnMs_ = ms; }
@@ -133,6 +143,7 @@ public:
 private:
     void sendLine(const std::string& line) {
         if (fdIn_ < 0) throw std::runtime_error("external engine stdin is closed");
+        lastSent_ = line;
         const std::string data = line + "\n";
         size_t off = 0;
         while (off < data.size()) {
@@ -183,9 +194,13 @@ private:
     void waitForOk(int timeoutMs) {
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        std::string seen;
         while (true) {
             const auto now = std::chrono::steady_clock::now();
-            if (now >= deadline) throw std::runtime_error("timeout waiting for external engine OK");
+            if (now >= deadline) {
+                throw std::runtime_error("timeout waiting for external engine OK (last output: " +
+                                         (seen.empty() ? std::string("<none>") : seen) + ")");
+            }
             const auto remain =
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
             std::string line;
@@ -194,15 +209,24 @@ private:
             if (line.rfind("ERROR", 0) == 0) {
                 throw std::runtime_error("external engine error: " + line);
             }
+            if (seen.size() < 300) {
+                if (!seen.empty()) seen += " | ";
+                seen += line;
+            }
         }
     }
 
     int waitForMove(int timeoutMs) {
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        std::string seen;
         while (true) {
             const auto now = std::chrono::steady_clock::now();
-            if (now >= deadline) throw std::runtime_error("timeout waiting for external engine move");
+            if (now >= deadline) {
+                throw std::runtime_error("timeout waiting for external engine move after [" +
+                                         lastSent_ + "] (last output: " +
+                                         (seen.empty() ? std::string("<none>") : seen) + ")");
+            }
             const auto remain =
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
             std::string line;
@@ -211,6 +235,10 @@ private:
             if (!parseCoord(line, x, y)) {
                 if (line.rfind("ERROR", 0) == 0) {
                     throw std::runtime_error("external engine error: " + line);
+                }
+                if (seen.size() < 300) {
+                    if (!seen.empty()) seen += " | ";
+                    seen += line;
                 }
                 continue;
             }
@@ -225,6 +253,7 @@ private:
     pid_t pid_ = -1;
     int fdIn_ = -1;
     int fdOut_ = -1;
+    std::string lastSent_;
     int turnMs_ = 300;
     std::string buffer_;
 };

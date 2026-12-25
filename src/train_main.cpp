@@ -602,28 +602,34 @@ int main(int argc, char** argv) {
             const uint64_t evalSeed = static_cast<uint64_t>(upd) * 60013ULL + 7ULL;
 
             auto runExt = [cloned, evalCfg, ecfg, evalSeed]() {
-                try {
-                    std::mt19937_64 rng(evalSeed);
-                    auto moveFn = [cloned](const gomoku::Board& board) {
-                        return algo::greedyActorMove(*cloned, board);
-                    };
-                    const auto arenaRes =
-                        algo::playAgainstExternalWithPolicy(moveFn, evalCfg.games, ecfg, rng);
-                    algo::ActorEvalResult er;
-                    er.ok = true;
-                    er.games = arenaRes.games;
-                    er.wins = arenaRes.wins;
-                    er.draws = arenaRes.draws;
-                    er.losses = arenaRes.losses;
-                    er.score = arenaRes.score;
-                    er.avgPlies = arenaRes.avgPlies;
-                    algo::appendActorEvalCsv(evalCfg, er);
-                    std::printf(
-                        "[ext %s] vs Rapfi games %d | score %.3f avg_plies %.1f W/D/L %d/%d/%d\n",
-                        evalCfg.label.c_str(), er.games, er.score, er.avgPlies, er.wins,
-                        er.draws, er.losses);
-                } catch (const std::exception& ex) {
-                    std::printf("[ext %s] skipped: %s\n", evalCfg.label.c_str(), ex.what());
+                // The engine subprocess occasionally fails to handshake or stalls
+                // while the trainer saturates the CPU; retry with a fresh process.
+                for (int attempt = 1; attempt <= 3; ++attempt) {
+                    try {
+                        std::mt19937_64 rng(evalSeed + static_cast<uint64_t>(attempt) * 977ULL);
+                        auto moveFn = [cloned](const gomoku::Board& board) {
+                            return algo::greedyActorMove(*cloned, board);
+                        };
+                        const auto arenaRes =
+                            algo::playAgainstExternalWithPolicy(moveFn, evalCfg.games, ecfg, rng);
+                        algo::ActorEvalResult er;
+                        er.ok = true;
+                        er.games = arenaRes.games;
+                        er.wins = arenaRes.wins;
+                        er.draws = arenaRes.draws;
+                        er.losses = arenaRes.losses;
+                        er.score = arenaRes.score;
+                        er.avgPlies = arenaRes.avgPlies;
+                        algo::appendActorEvalCsv(evalCfg, er);
+                        std::printf(
+                            "[ext %s] vs Rapfi games %d | score %.3f avg_plies %.1f W/D/L %d/%d/%d\n",
+                            evalCfg.label.c_str(), er.games, er.score, er.avgPlies, er.wins,
+                            er.draws, er.losses);
+                        break;
+                    } catch (const std::exception& ex) {
+                        std::printf("[ext %s] attempt %d/3 failed: %s\n", evalCfg.label.c_str(),
+                                    attempt, ex.what());
+                    }
                 }
                 std::fflush(stdout);
             };

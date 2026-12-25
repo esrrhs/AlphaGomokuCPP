@@ -28,7 +28,7 @@ fi
 
 EXT_EVAL_FLAG=""
 if [ -f .external/rapfi_dist/pbrain-rapfi ]; then
-    EXT_EVAL_FLAG="--external-eval-every 500 --external-eval-games 30 --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist"
+    EXT_EVAL_FLAG="--external-eval-every 500 --external-eval-games 30 --external-eval-turn-ms 1000 --external-engine-dir .external/rapfi_dist"
 fi
 
 nice -n 10 ./build/alphagomoku_train \
