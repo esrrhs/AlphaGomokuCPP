@@ -7,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <random>
 #include <vector>
 
 #include "gomoku/agents.h"
@@ -20,6 +21,42 @@ void gatherLegal(const gomoku::Board& b, std::vector<int>& out) {
     for (int pos = 0; pos < gomoku::kCells; ++pos) {
         if (b.at(pos) == gomoku::kEmpty) out.push_back(pos);
     }
+}
+
+// Uniform random legal move near existing stones (or near the center on an
+// empty board). Used for the opening plies of evaluation games so that a
+// deterministic argmax policy does not replay one identical game N times.
+int randomOpeningMove(const gomoku::Board& b, std::mt19937_64& rng,
+                      std::vector<int>& cand) {
+    cand.clear();
+    const int center = gomoku::kBoardSize / 2;
+    if (b.moveCount() == 0) {
+        for (int dr = -1; dr <= 1; ++dr) {
+            for (int dc = -1; dc <= 1; ++dc) {
+                cand.push_back(gomoku::cellIndex(center + dr, center + dc));
+            }
+        }
+    } else {
+        for (int pos = 0; pos < gomoku::kCells; ++pos) {
+            if (b.at(pos) != gomoku::kEmpty) continue;
+            const int r = gomoku::rowOf(pos);
+            const int c = gomoku::colOf(pos);
+            bool near = false;
+            for (int dr = -2; dr <= 2 && !near; ++dr) {
+                for (int dc = -2; dc <= 2 && !near; ++dc) {
+                    const int rr = r + dr;
+                    const int cc = c + dc;
+                    if (rr < 0 || cc < 0 || rr >= gomoku::kBoardSize || cc >= gomoku::kBoardSize)
+                        continue;
+                    if (b.at(gomoku::cellIndex(rr, cc)) != gomoku::kEmpty) near = true;
+                }
+            }
+            if (near) cand.push_back(pos);
+        }
+    }
+    if (cand.empty()) return -1;
+    std::uniform_int_distribution<size_t> dist(0, cand.size() - 1);
+    return cand[dist(rng)];
 }
 
 int argmaxLegal(const float* logits, const gomoku::Board& b) {
@@ -112,9 +149,16 @@ ActorEvalResult evaluateActorAgainstGreedy(torch_nn::Actor& actor,
     }
     std::vector<EvalGame> games;
     games.reserve(static_cast<size_t>(cfg.games));
+    std::vector<int> openTmp;
     for (int g = 0; g < cfg.games; ++g) {
         EvalGame eg;
         eg.policyColor = (g % 2 == 0) ? gomoku::kBlack : gomoku::kWhite;
+        std::mt19937_64 rng(cfg.seed * 7919ULL + static_cast<uint64_t>(g));
+        for (int k = 0; k < cfg.randomOpenPlies && !eg.board.isTerminal(); ++k) {
+            const int mv = randomOpeningMove(eg.board, rng, openTmp);
+            if (mv < 0) break;
+            eg.board.play(mv);
+        }
         games.push_back(eg);
     }
 
@@ -218,9 +262,16 @@ ActorEvalResult evaluateActorAgainstActor(torch_nn::Actor& actorA,
     };
     std::vector<PairGame> games;
     games.reserve(static_cast<size_t>(cfg.games));
+    std::vector<int> openTmp;
     for (int g = 0; g < cfg.games; ++g) {
         PairGame pg;
         pg.aColor = (g % 2 == 0) ? gomoku::kBlack : gomoku::kWhite;
+        std::mt19937_64 rng(cfg.seed * 7919ULL + static_cast<uint64_t>(g));
+        for (int k = 0; k < cfg.randomOpenPlies && !pg.board.isTerminal(); ++k) {
+            const int mv = randomOpeningMove(pg.board, rng, openTmp);
+            if (mv < 0) break;
+            pg.board.play(mv);
+        }
         games.push_back(pg);
     }
 

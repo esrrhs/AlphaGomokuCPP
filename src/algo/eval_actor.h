@@ -18,6 +18,9 @@ struct ActorEvalConfig {
     int update = 0;
     double elapsedMinutes = 0.0;
     int maxPlies = gomoku::kCells;
+    // Random opening plies per game so that deterministic argmax policies do not
+    // produce 100 identical games (which makes score/avg_plies meaningless).
+    int randomOpenPlies = 4;
 };
 
 struct ActorEvalResult {
