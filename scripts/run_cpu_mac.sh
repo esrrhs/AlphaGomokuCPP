@@ -36,7 +36,7 @@ nice -n 10 ./build/alphagomoku_train \
     --updates 1000000 \
     --channels 32 --blocks 3 --value-hidden 64 \
     --games 128 --epochs 1 --mb 512 --lr 3e-4 \
-    --clip 0.2 --ent 0.06 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
+    --clip 0.2 --ent 0.04 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
     --oracle-reward --oracle-coef 0.05 \
     --pool-size 16 --archive-size 16 --pool-every 20 \
     --historical-prob 0.10 --rule-opponent-prob 0.20 --search-opp-prob 0.0 \
