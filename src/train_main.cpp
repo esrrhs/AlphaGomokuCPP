@@ -31,6 +31,7 @@
 
 #include "algo/eval_actor.h"
 #include "algo/external_engine.h"
+#include "algo/replay.h"
 #include "algo/rollout.h"
 #include "torch_nn/ppo_learner.h"
 #include "torch_nn/ppo_models.h"
@@ -51,12 +52,19 @@ struct Args {
     int snapshotEvery = 50;
     float lr = 3e-4f;
     float clip = 0.2f;
-    float ent = 0.03f;
+    float ent = 0.01f;
     float gamma = 1.0f;
     float lambda = 0.95f;
     float targetKL = 0.03f;
     bool oracleReward = true;
-    float oracleCoef = 0.2f;
+    float oracleCoef = 0.02f;
+    bool d4Augment = true;
+    int mctsGames = 0;          // batched MCTS Expert Iteration games per update (0 = pure PPO)
+    int mctsSims = 64;          // PUCT simulations per move during MCTS self-play
+    size_t mctsReplaySize = 50000;
+    int mctsDistillSteps = 0;   // 0 = auto from fresh MCTS samples
+    int mctsDistillMb = 256;
+    float mctsDistillCoef = 1.0f;
     int poolSize = 16;
     int archiveSize = 16;
     int poolEvery = 20;
@@ -79,6 +87,8 @@ struct Args {
     int externalEvalEvery = 500;
     int externalEvalGames = 30;
     int externalEvalTurnMs = 300;
+    int externalEvalSims = 200;  // Actor+Critic PUCT MCTS sims vs Rapfi (0 = raw argmax)
+    bool d4Eval = false;
     std::string externalCsv;
     std::string externalEngineDir = ".external/rapfi_dist";
     std::string externalEngineExe = "pbrain-rapfi";
@@ -114,13 +124,21 @@ void parseArgs(int argc, char** argv, Args& a) {
         argValue(argc, argv, "--snapshot-every", std::to_string(a.snapshotEvery).c_str()));
     a.lr = float(std::atof(argValue(argc, argv, "--lr", "3e-4")));
     a.clip = float(std::atof(argValue(argc, argv, "--clip", "0.2")));
-    a.ent = float(std::atof(argValue(argc, argv, "--ent", "0.03")));
+    a.ent = float(std::atof(argValue(argc, argv, "--ent", "0.01")));
     a.gamma = float(std::atof(argValue(argc, argv, "--gamma", "1.0")));
     a.lambda = float(std::atof(argValue(argc, argv, "--lambda", "0.95")));
     a.targetKL = float(std::atof(argValue(argc, argv, "--target-kl", "0.03")));
     if (hasFlag(argc, argv, "--oracle-reward")) a.oracleReward = true;
     if (hasFlag(argc, argv, "--no-oracle-reward")) a.oracleReward = false;
-    a.oracleCoef = float(std::atof(argValue(argc, argv, "--oracle-coef", "0.2")));
+    a.oracleCoef = float(std::atof(argValue(argc, argv, "--oracle-coef", "0.02")));
+    if (hasFlag(argc, argv, "--no-d4-augment")) a.d4Augment = false;
+    a.mctsGames = std::atoi(argValue(argc, argv, "--mcts-games", "0"));
+    a.mctsSims = std::atoi(argValue(argc, argv, "--mcts-sims", "64"));
+    a.mctsReplaySize = static_cast<size_t>(
+        std::strtoull(argValue(argc, argv, "--mcts-replay-size", "50000"), nullptr, 10));
+    a.mctsDistillSteps = std::atoi(argValue(argc, argv, "--mcts-distill-steps", "0"));
+    a.mctsDistillMb = std::atoi(argValue(argc, argv, "--mcts-distill-mb", "256"));
+    a.mctsDistillCoef = float(std::atof(argValue(argc, argv, "--mcts-distill-coef", "1.0")));
     a.poolSize = std::atoi(argValue(argc, argv, "--pool-size", "16"));
     a.archiveSize = std::atoi(argValue(argc, argv, "--archive-size", "16"));
     a.poolEvery = std::atoi(argValue(argc, argv, "--pool-every", "20"));
@@ -152,6 +170,9 @@ void parseArgs(int argc, char** argv, Args& a) {
         argValue(argc, argv, "--external-eval-games", std::to_string(a.externalEvalGames).c_str()));
     a.externalEvalTurnMs = std::atoi(
         argValue(argc, argv, "--external-eval-turn-ms", std::to_string(a.externalEvalTurnMs).c_str()));
+    a.externalEvalSims = std::atoi(
+        argValue(argc, argv, "--external-eval-sims", std::to_string(a.externalEvalSims).c_str()));
+    if (hasFlag(argc, argv, "--d4-eval")) a.d4Eval = true;
     a.externalCsv = argValue(argc, argv, "--external-eval-csv", "");
     a.externalEngineDir =
         argValue(argc, argv, "--external-engine-dir", a.externalEngineDir.c_str());
@@ -291,7 +312,15 @@ int main(int argc, char** argv) {
     if (args.externalEvalEvery > 0) {
         std::cout << "  eval vs external Rapfi: every=" << args.externalEvalEvery
                   << " games=" << args.externalEvalGames << " turn_ms=" << args.externalEvalTurnMs
+                  << " sims=" << args.externalEvalSims
+                  << (args.d4Eval ? " d4=on" : "")
                   << " csv=" << args.externalCsv << std::endl;
+    }
+    if (args.mctsGames > 0) {
+        std::cout << "  MCTS Expert Iteration: mcts_games=" << args.mctsGames
+                  << " sims=" << args.mctsSims << " replay=" << args.mctsReplaySize
+                  << " distill_mb=" << args.mctsDistillMb
+                  << " distill_coef=" << args.mctsDistillCoef << std::endl;
     }
 
     torch_nn::ModelConfig modelCfg;
@@ -464,6 +493,9 @@ int main(int argc, char** argv) {
 
     std::thread evalThread;
     std::thread extEvalThread;
+    algo::ReplayBuffer mctsReplay(std::max<size_t>(1024, args.mctsReplaySize));
+    std::mt19937_64 mctsDistillRng(args.seed ^ 0x517cc1b727220a95ULL);
+    const auto trainStart = std::chrono::steady_clock::now();
 
     for (int upd = args.startUpdate; upd <= args.updates; ++upd) {
         const auto wall0 = std::chrono::steady_clock::now();
@@ -472,9 +504,11 @@ int main(int argc, char** argv) {
         rc.gamesPerUpdate = args.games;
         rc.threads = args.threads;
         rc.seed = args.seed + static_cast<uint64_t>(upd) * 7919ULL;
+        rc.gamma = args.gamma;
         rc.historicalProb = args.histProb;
         rc.ruleOpponentProb = args.ruleOppProb;
         rc.randomOpenPlies = args.randomOpenPlies;
+        rc.d4Augment = args.d4Augment;
         rc.searchOpponentProb = args.searchOppProb;
         rc.searchOppSims = args.searchOppSims;
         rc.historicalPool = histPool.get();
@@ -483,7 +517,9 @@ int main(int argc, char** argv) {
 
         std::array<std::vector<algo::Transition>, 2> streams;
         algo::RolloutStats rs;
-        algo::collectRollout(cpuActor, cpuCritic, rc, streams, rs);
+        if (args.games > 0) {
+            algo::collectRollout(cpuActor, cpuCritic, rc, streams, rs);
+        }
 
         size_t actualSamples = 0;
         const auto tLearn0 = std::chrono::steady_clock::now();
@@ -516,6 +552,32 @@ int main(int argc, char** argv) {
                 }
             }
         }
+
+        // Optional MCTS Expert Iteration (ExIt): batched PUCT MCTS self-play
+        // using Actor+Critic, followed by D4-augmented policy+value distillation.
+        algo::MctsSelfPlayStats ms{};
+        torch_nn::DistillStats ds{};
+        if (args.mctsGames > 0) {
+            algo::MctsSelfPlayConfig mcfg;
+            mcfg.games = args.mctsGames;
+            mcfg.simulations = std::max(1, args.mctsSims);
+            mcfg.randomOpenPlies = args.randomOpenPlies;
+            mcfg.seed = args.seed + static_cast<uint64_t>(upd) * 104729ULL + 17ULL;
+            // Use GPU models directly for batched MCTS on CUDA/MPS, or CPU copies on CPU.
+            torch_nn::Actor& mActor = (torchDevice != torch::kCPU) ? actor : cpuActor;
+            torch_nn::Critic& mCritic = (torchDevice != torch::kCPU) ? critic : cpuCritic;
+            if (torchDevice == torch::kCPU) syncWeightsToCpu();
+            auto mSamples = algo::collectMctsSelfPlay(mActor, mCritic, mcfg, &ms);
+            mctsReplay.add(mSamples);
+            const int autoSteps = std::max(
+                1, static_cast<int>((mSamples.size() * 2 + static_cast<size_t>(args.mctsDistillMb) - 1) /
+                                    static_cast<size_t>(std::max(1, args.mctsDistillMb))));
+            const int dSteps = args.mctsDistillSteps > 0 ? args.mctsDistillSteps : autoSteps;
+            learner->setLr(args.lr);
+            ds = learner->distillMcts(mctsReplay, mctsDistillRng, args.mctsDistillMb, dSteps,
+                                      args.mctsDistillCoef);
+        }
+
         const double learnSecs =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - tLearn0).count();
 
@@ -523,15 +585,22 @@ int main(int argc, char** argv) {
 
         const double wallSecs =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+        const double totalMinutes =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - trainStart).count() /
+            60.0;
 
         std::printf(
             "upd %4d | wall %.1fs learn %.2fs games %d mb %d ep %d/%d | "
-"B/W/D %lld/%lld/%lld plies %.1f | pure %d hist %lld rule %lld search %lld | "
+            "B/W/D %lld/%lld/%lld plies %.1f | pure %d hist %lld rule %lld search %lld | "
             "lr %.2e ent %.3f vL %.3f kl %.4f cf %.2f pgL %.3f | train_n %zu",
             upd, wallSecs, learnSecs, rs.games, args.minibatch, ps.epochsCompleted, args.epochs,
             rs.blackWins, rs.whiteWins, rs.draws, rs.avgPlies, rs.pureSelfPlayGames,
             rs.historicalGames, rs.ruleGames, rs.searchGames, args.lr, ps.entropy, ps.vLoss,
             ps.kl, ps.clipFraction, ps.pgLoss, actualSamples);
+        if (args.mctsGames > 0) {
+            std::printf(" | mcts g=%d pos=%d dStep=%d dpL=%.3f dvL=%.3f", ms.games, ms.positions,
+                        ds.steps, ds.policyLoss, ds.valueLoss);
+        }
         std::printf("\n");
         std::fflush(stdout);
         {
@@ -566,7 +635,7 @@ int main(int argc, char** argv) {
             evalCfg.saveDir = args.evalSaveDir + "/" + evalCfg.label;
             evalCfg.maxSnapshots = args.evalMaxSnapshots;
             evalCfg.update = upd;
-            evalCfg.elapsedMinutes = wallSecs / 60.0;
+            evalCfg.elapsedMinutes = totalMinutes;
 
             auto runEval = [cloned, evalCfg]() {
                 auto res = algo::evaluateActorAgainstGreedy(*cloned, evalCfg);
@@ -591,32 +660,47 @@ int main(int argc, char** argv) {
         if (args.externalEvalEvery > 0 &&
             (upd % args.externalEvalEvery == 0 || upd == args.updates)) {
             if (extEvalThread.joinable()) extEvalThread.join();
-            auto cloned = std::make_shared<torch_nn::Actor>(algo::cloneActor(cpuActor));
+            auto clonedActor = std::make_shared<torch_nn::Actor>(algo::cloneActor(cpuActor));
+            auto clonedCritic = std::make_shared<torch_nn::Critic>(algo::cloneCritic(cpuCritic));
             algo::ActorEvalConfig evalCfg;
             evalCfg.games = args.externalEvalGames;
             evalCfg.csvPath = args.externalCsv;
             evalCfg.label = "u" + std::to_string(upd);
             evalCfg.update = upd;
-            evalCfg.elapsedMinutes = wallSecs / 60.0;
+            evalCfg.elapsedMinutes = totalMinutes;
 
             algo::ExternalMatchConfig ecfg;
             ecfg.engineDir = args.externalEngineDir;
             ecfg.engineExe = args.externalEngineExe;
             ecfg.turnMs = args.externalEvalTurnMs;
             ecfg.maxPlies = gomoku::kCells;
+            ecfg.neuralMcts.simulations = std::max(0, args.externalEvalSims);
+            ecfg.neuralMcts.cPuct = 1.5f;
+            ecfg.neuralMcts.fpuReduction = 0.2f;
+            ecfg.neuralMcts.exactTactics = true;
+            ecfg.neuralMcts.addRootNoise = false;
+            ecfg.neuralMcts.candidateRadius = 2;
+            const bool useD4 = args.d4Eval;
             const uint64_t evalSeed = static_cast<uint64_t>(upd) * 60013ULL + 7ULL;
 
-            auto runExt = [cloned, evalCfg, ecfg, evalSeed]() {
+            auto runExt = [clonedActor, clonedCritic, evalCfg, ecfg, useD4, evalSeed]() {
                 // The engine subprocess occasionally fails to handshake or stalls
                 // while the trainer saturates the CPU; retry with a fresh process.
                 for (int attempt = 1; attempt <= 3; ++attempt) {
                     try {
                         std::mt19937_64 rng(evalSeed + static_cast<uint64_t>(attempt) * 977ULL);
-                        auto moveFn = [cloned](const gomoku::Board& board) {
-                            return algo::greedyActorMove(*cloned, board);
-                        };
-                        const auto arenaRes =
-                            algo::playAgainstExternalWithPolicy(moveFn, evalCfg.games, ecfg, rng);
+                        algo::ArenaResult arenaRes;
+                        if (ecfg.neuralMcts.simulations > 0) {
+                            algo::ActorCriticEvaluator ev(*clonedActor, *clonedCritic, useD4);
+                            arenaRes = algo::playAgainstExternal(ev, evalCfg.games, ecfg, rng);
+                        } else {
+                            auto moveFn = [clonedActor, useD4](const gomoku::Board& board) {
+                                return useD4 ? algo::d4GreedyActorMove(*clonedActor, board)
+                                             : algo::greedyActorMove(*clonedActor, board);
+                            };
+                            arenaRes = algo::playAgainstExternalWithPolicy(moveFn, evalCfg.games,
+                                                                           ecfg, rng);
+                        }
                         algo::ActorEvalResult er;
                         er.ok = true;
                         er.games = arenaRes.games;
@@ -627,9 +711,10 @@ int main(int argc, char** argv) {
                         er.avgPlies = arenaRes.avgPlies;
                         algo::appendActorEvalCsv(evalCfg, er);
                         std::printf(
-                            "[ext %s] vs Rapfi games %d | score %.3f avg_plies %.1f W/D/L %d/%d/%d\n",
-                            evalCfg.label.c_str(), er.games, er.score, er.avgPlies, er.wins,
-                            er.draws, er.losses);
+                            "[ext %s] vs Rapfi (sims=%d) games %d | score %.3f avg_plies %.1f "
+                            "W/D/L %d/%d/%d\n",
+                            evalCfg.label.c_str(), ecfg.neuralMcts.simulations, er.games,
+                            er.score, er.avgPlies, er.wins, er.draws, er.losses);
                         break;
                     } catch (const std::exception& ex) {
                         std::printf("[ext %s] attempt %d/3 failed: %s\n", evalCfg.label.c_str(),

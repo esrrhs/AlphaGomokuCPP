@@ -38,7 +38,7 @@ void assignEpisodeReturns(std::vector<Transition>& tr, float gamma, float lambda
         float nextValue = 0.0f;
         bool isFirstInBackward = true;
         while (curr >= 0) {
-            const float vNext = isFirstInBackward ? 0.0f : nextValue;
+            const float vNext = (isFirstInBackward || tr[curr].terminal) ? 0.0f : nextValue;
             const float delta = tr[curr].reward + gamma * vNext - tr[curr].value;
             gae = delta + (tr[curr].terminal ? 0.0f : gaeFactor * gae);
             tr[curr].adv = gae;

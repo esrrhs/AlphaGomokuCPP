@@ -18,6 +18,7 @@
 
 #include "algo/eval_actor.h"
 #include "algo/external_engine.h"
+#include "algo/rollout.h"
 #include "torch_nn/ppo_models.h"
 
 namespace {
@@ -38,6 +39,8 @@ struct Args {
     std::string engineDir = ".external/rapfi_dist";
     std::string engineExe = "pbrain-rapfi";
     int turnMs = 300;
+    int sims = -1;  // -1 = auto (0 for greedy/ckpt, 200 for rapfi when critic.pt exists)
+    bool d4Eval = false;
 };
 
 const char* argValue(int argc, char** argv, const char* key, const char* def) {
@@ -70,6 +73,8 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.engineDir = argValue(argc, argv, "--engine-dir", a.engineDir.c_str());
     a.engineExe = argValue(argc, argv, "--engine-exe", a.engineExe.c_str());
     a.turnMs = std::atoi(argValue(argc, argv, "--turn-ms", "300"));
+    a.sims = std::atoi(argValue(argc, argv, "--sims", "-1"));
+    if (hasFlag(argc, argv, "--d4-eval")) a.d4Eval = true;
 }
 
 torch::Device selectDevice(const std::string& backend) {
@@ -185,16 +190,37 @@ int main(int argc, char** argv) {
     }
 
     if (a.opponent == "rapfi" || a.opponent == "external") {
+        const std::string critPath = a.ckpt + "/critic.pt";
+        const bool hasCritic = std::filesystem::exists(critPath);
+        const int useSims = (a.sims >= 0) ? a.sims : (hasCritic ? 200 : 0);
+
         algo::ExternalMatchConfig xcfg;
         xcfg.engineDir = a.engineDir;
         xcfg.engineExe = a.engineExe;
         xcfg.turnMs = a.turnMs;
         xcfg.maxPlies = gomoku::kCells;
+        xcfg.neuralMcts.simulations = useSims;
+        xcfg.neuralMcts.cPuct = 1.5f;
+        xcfg.neuralMcts.fpuReduction = 0.2f;
+        xcfg.neuralMcts.exactTactics = true;
+        xcfg.neuralMcts.addRootNoise = false;
+        xcfg.neuralMcts.candidateRadius = 2;
+
         std::mt19937_64 rng(a.seed);
-        auto moveFn = [&actor](const gomoku::Board& board) {
-            return algo::greedyActorMove(actor, board);
-        };
-        const auto arena = algo::playAgainstExternalWithPolicy(moveFn, a.games, xcfg, rng);
+        algo::ArenaResult arena;
+        if (useSims > 0 && hasCritic) {
+            torch_nn::Critic critic(cfg);
+            critic->load(critPath);
+            critic->eval();
+            algo::ActorCriticEvaluator ev(actor, critic, a.d4Eval);
+            arena = algo::playAgainstExternal(ev, a.games, xcfg, rng);
+        } else {
+            auto moveFn = [&actor, d4 = a.d4Eval](const gomoku::Board& board) {
+                return d4 ? algo::d4GreedyActorMove(actor, board)
+                          : algo::greedyActorMove(actor, board);
+            };
+            arena = algo::playAgainstExternalWithPolicy(moveFn, a.games, xcfg, rng);
+        }
         algo::ActorEvalResult res;
         res.ok = true;
         res.games = arena.games;
@@ -204,9 +230,9 @@ int main(int argc, char** argv) {
         res.score = arena.score;
         res.avgPlies = arena.avgPlies;
         if (!a.csvPath.empty()) algo::appendActorEvalCsv(ecfg, res);
-        std::cout << "AlphaGomokuCPP eval: ckpt=" << a.ckpt << " vs rapfi games=" << res.games
-                  << " W/D/L=" << res.wins << "/" << res.draws << "/" << res.losses
-                  << " score=" << std::fixed << std::setprecision(4) << res.score
+        std::cout << "AlphaGomokuCPP eval: ckpt=" << a.ckpt << " vs rapfi (sims=" << useSims
+                  << ") games=" << res.games << " W/D/L=" << res.wins << "/" << res.draws << "/"
+                  << res.losses << " score=" << std::fixed << std::setprecision(4) << res.score
                   << " avg_plies=" << std::setprecision(1) << res.avgPlies << std::endl;
         return 0;
     }

@@ -16,6 +16,8 @@ using PolicyArray = std::array<float, kCells>;
 // D4 dihedral group transform (4 rotations x optional mirror).
 // sym 0 is the identity.
 int transformPos(int pos, int sym);
+// Exact inverse of transformPos: inverseTransformPos(transformPos(pos, sym), sym) == pos.
+int inverseTransformPos(int pos, int sym);
 
 // Encode the board from the side-to-move's perspective, then apply symmetry.
 // Layout: [kInputPlanes][kBoardSize][kBoardSize], flattened.

@@ -19,17 +19,40 @@ constexpr int kSeats = 2;
 
 inline int seatOf(gomoku::Cell c) { return c == gomoku::kBlack ? 0 : 1; }
 
-void gatherLegal(const gomoku::Board& b, std::vector<int>& out) {
-    out.clear();
-    for (int pos = 0; pos < gomoku::kCells; ++pos) {
-        if (b.at(pos) == gomoku::kEmpty) out.push_back(pos);
+// Candidate moves matching ActorImpl::forward bit-for-bit:
+// empty board -> all legal cells; non-empty -> Chebyshev radius-2 candidates
+// (fallback to all empty cells if none).
+void gatherCandidates(const gomoku::Board& b, std::vector<int>& out) {
+    if (b.moveCount() == 0) {
+        b.legalMoves(out);
+        return;
     }
+    b.candidateMoves(out, 2);
+    if (out.empty()) b.legalMoves(out);
 }
 
-// Perfect-information oracle metric for Gomoku: minimum number of additional
-// stones needed to complete any unblocked 5-cell window (ignoring whose turn
-// it is and opponent replies). This is the Gomoku analogue of PerfectDou's
-// min-steps oracle for a hand.
+// Random opening move near the center (3x3 box on empty board, radius-2 near
+// stones afterwards), consistent with eval_actor.cpp.
+int randomOpeningMove(const gomoku::Board& b, std::mt19937_64& rng, std::vector<int>& cand) {
+    cand.clear();
+    if (b.moveCount() == 0) {
+        const int center = gomoku::kBoardSize / 2;
+        for (int dr = -1; dr <= 1; ++dr) {
+            for (int dc = -1; dc <= 1; ++dc) {
+                cand.push_back(gomoku::cellIndex(center + dr, center + dc));
+            }
+        }
+    } else {
+        b.candidateMoves(cand, 2);
+        if (cand.empty()) b.legalMoves(cand);
+    }
+    if (cand.empty()) return -1;
+    std::uniform_int_distribution<size_t> pick(0, cand.size() - 1);
+    return cand[pick(rng)];
+}
+
+// Minimum number of additional stones needed to complete any unblocked 5-cell
+// window for `player`.
 int minMovesToFive(const gomoku::Board& b, gomoku::Cell player) {
     static const int kDr[4] = {0, 1, 1, 1};
     static const int kDc[4] = {1, 0, 1, -1};
@@ -65,31 +88,32 @@ int minMovesToFive(const gomoku::Board& b, gomoku::Cell player) {
     return best == 99 ? 5 : best;
 }
 
-// Per-seat oracle advantage: dist(seat) - dist(other); lower is better.
-std::array<int, kSeats> oracleAdvantage(const gomoku::Board& b) {
+// Potential function Phi_seat(b) = dist(opponent) - dist(seat). Higher is
+// better for `seat`, bounded in [-5, +5], zero-sum between seats.
+float oraclePotential(const gomoku::Board& b, int seat) {
     const int nb = minMovesToFive(b, gomoku::kBlack);
     const int nw = minMovesToFive(b, gomoku::kWhite);
-    return {nb - nw, nw - nb};
+    return seat == 0 ? static_cast<float>(nw - nb) : static_cast<float>(nb - nw);
 }
 
-std::pair<int, float> chooseAction(const float* logitsRow, const std::vector<int>& legal,
+std::pair<int, float> chooseAction(const float* logitsRow, const std::vector<int>& legalSym,
                                    std::mt19937_64& rng) {
-    if (legal.empty()) return {-1, 0.0f};
+    if (legalSym.empty()) return {-1, 0.0f};
     float mx = -1e30f;
-    for (int m : legal) mx = std::max(mx, logitsRow[m]);
+    for (int m : legalSym) mx = std::max(mx, logitsRow[m]);
     double sum = 0.0;
-    for (int m : legal) {
+    for (int m : legalSym) {
         const float l = logitsRow[m];
         if (std::isfinite(l)) sum += std::exp(static_cast<double>(l - mx));
     }
     const double draw = std::uniform_real_distribution<double>(0.0, 1.0)(rng);
     if (!(sum > 0.0) || !std::isfinite(sum)) {
-        const size_t k = std::min(static_cast<size_t>(draw * legal.size()), legal.size() - 1);
-        return {legal[k], -std::log(static_cast<float>(legal.size()))};
+        const size_t k = std::min(static_cast<size_t>(draw * legalSym.size()), legalSym.size() - 1);
+        return {legalSym[k], -std::log(static_cast<float>(legalSym.size()))};
     }
-    int chosenId = legal.front();
+    int chosenId = legalSym.front();
     double acc = 0.0;
-    for (int m : legal) {
+    for (int m : legalSym) {
         const double p = std::exp(static_cast<double>(logitsRow[m] - mx)) / sum;
         acc += p;
         chosenId = m;
@@ -129,46 +153,6 @@ struct WorkerResult {
     RolloutStats stats;
 };
 
-// MCTS evaluator adapter using the current PPO Actor/Critic (used only for
-// the optional search-opponent league seats).
-class ActorCriticEvaluator : public Evaluator {
-public:
-    ActorCriticEvaluator(torch_nn::Actor& actor, torch_nn::Critic& critic)
-        : actor_(actor), critic_(critic) {}
-
-    void evaluate(const std::vector<gomoku::Board>& boards,
-                  std::vector<PolicyArray>& policies,
-                  std::vector<float>& values) override {
-        const int64_t B = static_cast<int64_t>(boards.size());
-        if (B == 0) return;
-        torch::Tensor states = torch::empty(
-            {B, gomoku::kInputPlanes, gomoku::kBoardSize, gomoku::kBoardSize},
-            torch::kFloat32);
-        float* p = states.data_ptr<float>();
-        for (int64_t i = 0; i < B; ++i) {
-            gomoku::encodeBoard(boards[i], 0, p + i * kObsSize);
-        }
-        torch::Tensor logits = actor_->forward(states);
-        torch::Tensor vals = critic_->forward(states).squeeze(-1);
-        torch::Tensor probs = torch::softmax(logits, /*dim=*/1).to(torch::kCPU).contiguous();
-        torch::Tensor v = vals.to(torch::kCPU).contiguous();
-        const float* pp = probs.data_ptr<float>();
-        const float* vp = v.data_ptr<float>();
-        policies.resize(static_cast<size_t>(B));
-        values.resize(static_cast<size_t>(B));
-        for (int64_t i = 0; i < B; ++i) {
-            std::copy(pp + i * gomoku::kCells, pp + (i + 1) * gomoku::kCells,
-                      policies[i].begin());
-            const float val = vp[i];
-            values[i] = std::isfinite(val) ? val : 0.0f;
-        }
-    }
-
-private:
-    torch_nn::Actor& actor_;
-    torch_nn::Critic& critic_;
-};
-
 void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutConfig& cfg,
                int nGames, uint64_t seed, int gameIdBase, WorkerResult& res) {
     torch::NoGradGuard no_grad;
@@ -179,7 +163,11 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
     std::vector<char> active(nGames, 1);
     std::vector<std::array<SeatAssignment, kSeats>> gameSeats(nGames);
     std::array<std::vector<int>, kSeats> lastIdx;
-    for (int s = 0; s < kSeats; ++s) lastIdx[s].assign(nGames, -1);
+    std::array<std::vector<float>, kSeats> lastPhi;
+    for (int s = 0; s < kSeats; ++s) {
+        lastIdx[s].assign(nGames, -1);
+        lastPhi[s].assign(nGames, 0.0f);
+    }
 
     const bool hasRecent = cfg.historicalPool && !cfg.historicalPool->recent.empty();
     const bool hasArchive = cfg.historicalPool && !cfg.historicalPool->archive.empty();
@@ -191,14 +179,21 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
             gameSeats[gi][s].histRef = HistModelRef{};
         }
         const double r = unit(rng);
-        const double ruleEnd = cfg.historicalProb + cfg.ruleOpponentProb;
+        const double histEnd = cfg.historicalProb;
+        const double ruleEnd = histEnd + cfg.ruleOpponentProb;
         const double searchEnd = ruleEnd + cfg.searchOpponentProb;
         if (r >= searchEnd) {
             ++res.stats.pureSelfPlayGames;
             continue;
         }
         const int oppSeat = static_cast<int>(rng() % kSeats);
-        if (hasHistPool && r < cfg.historicalProb) {
+        if (r < histEnd) {
+            if (!hasHistPool) {
+                // Fall back to pure self-play before the historical pool is
+                // populated instead of inflating the rule-opponent share.
+                ++res.stats.pureSelfPlayGames;
+                continue;
+            }
             bool pickArchive = false;
             if (hasRecent && hasArchive) {
                 pickArchive = unit(rng) < 0.3;
@@ -220,10 +215,6 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
             gameSeats[gi][oppSeat].type = PLAYER_RULE;
             gameSeats[gi][oppSeat].histRef = HistModelRef{};
             ++res.stats.ruleGames;
-        } else if (r < ruleEnd || cfg.searchOpponentProb <= 0.0) {
-            gameSeats[gi][oppSeat].type = PLAYER_RULE;
-            gameSeats[gi][oppSeat].histRef = HistModelRef{};
-            ++res.stats.ruleGames;
         } else {
             gameSeats[gi][oppSeat].type = PLAYER_SEARCH;
             gameSeats[gi][oppSeat].histRef = HistModelRef{};
@@ -231,17 +222,16 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
         }
     }
 
-    std::vector<std::array<int, kSeats>> lastAdv(nGames);
-    if (cfg.oracleReward) {
-        for (int gi = 0; gi < nGames; ++gi) lastAdv[gi] = oracleAdvantage(boards[gi]);
-    }
-
     std::vector<Transition> trPool(nGames);
-    std::vector<std::vector<int>> legalPool(nGames);
+    std::vector<std::vector<int>> legalSymPool(nGames);
+    std::vector<int> latestSyms(nGames, 0);
     std::vector<int> latestGis;
     std::vector<std::pair<int, HistModelRef>> histGis;
+    std::vector<int> searchGis;
     latestGis.reserve(nGames);
     histGis.reserve(nGames);
+    searchGis.reserve(nGames);
+    std::vector<int> tmpLegal;
     int remaining = nGames;
 
     auto finishGame = [&](int gi) {
@@ -265,30 +255,35 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
             const int idx = lastIdx[s][gi];
             if (idx >= 0) {
                 auto& t = res.seats[s][idx];
+                if (cfg.oracleReward) {
+                    // Terminal state has Phi(s_T) = 0, so final PBRS term is
+                    // (0 - lastPhi) * oracleCoef. Sum across the episode
+                    // telescopes exactly to -Phi(s_0) * oracleCoef.
+                    t.reward += (0.0f - lastPhi[s][gi]) * cfg.oracleCoef;
+                }
                 t.reward += payoff[s];
                 t.terminal = true;
             }
         }
     };
 
-    // Random opening plies: played before any seat policy acts, producing no
-    // training samples. Diversifies the positions the policy is trained on.
+    // Mixed random opening plies: sample k in [0, randomOpenPlies] per game
+    // (~25% empty-board starts when randomOpenPlies > 0) so the model learns
+    // both ply 0..3 openings (for Rapfi) and diverse randomized positions.
     if (cfg.randomOpenPlies > 0) {
         std::vector<int> openCand;
+        std::uniform_int_distribution<int> plyDist(1, cfg.randomOpenPlies);
         for (int gi = 0; gi < nGames; ++gi) {
             if (!active[gi]) continue;
+            const int openK = (unit(rng) < 0.25) ? 0 : plyDist(rng);
             gomoku::Board& b = boards[gi];
-            for (int k = 0; k < cfg.randomOpenPlies && !b.isTerminal(); ++k) {
-                openCand.clear();
-                b.candidateMoves(openCand, 2);
-                if (openCand.empty()) b.legalMoves(openCand);
-                if (openCand.empty()) break;
-                std::uniform_int_distribution<size_t> pick(0, openCand.size() - 1);
-                b.play(openCand[pick(rng)]);
+            for (int k = 0; k < openK && !b.isTerminal(); ++k) {
+                const int mv = randomOpeningMove(b, rng, openCand);
+                if (mv < 0) break;
+                b.play(mv);
                 ++res.stats.moves;
             }
             if (b.isTerminal()) finishGame(gi);
-            if (cfg.oracleReward) lastAdv[gi] = oracleAdvantage(b);
         }
     }
 
@@ -297,6 +292,7 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
     while (remaining > 0) {
         latestGis.clear();
         histGis.clear();
+        searchGis.clear();
         for (int gi = 0; gi < nGames; ++gi) {
             if (!active[gi]) continue;
             const int seat = seatOf(boards[gi].toMove());
@@ -305,6 +301,8 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
                 latestGis.push_back(gi);
             } else if (sa.type == PLAYER_HISTORICAL) {
                 histGis.emplace_back(gi, sa.histRef);
+            } else if (sa.type == PLAYER_SEARCH) {
+                searchGis.push_back(gi);
             }
         }
 
@@ -316,8 +314,8 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
             gomoku::Board& b = boards[gi];
             int mv = gomoku::chooseGreedyMove(b);
             if (mv < 0 || !b.isLegal(mv)) {
-                gatherLegal(b, legalPool[0]);
-                mv = legalPool[0].empty() ? -1 : legalPool[0].front();
+                b.legalMoves(tmpLegal);
+                mv = tmpLegal.empty() ? -1 : tmpLegal.front();
             }
             if (mv < 0) {
                 finishGame(gi);
@@ -325,28 +323,49 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
             }
             b.play(mv);
             ++res.stats.moves;
-            if (cfg.oracleReward) lastAdv[gi] = oracleAdvantage(b);
             if (b.isTerminal()) finishGame(gi);
         }
 
-        // 1. Latest-policy seats: batched Actor + Critic forward.
+        // 1. Latest-policy seats: batched Actor + Critic forward with D4 symmetry.
         if (!latestGis.empty()) {
             const int64_t B = static_cast<int64_t>(latestGis.size());
             torch::Tensor states = torch::empty(
                 {B, gomoku::kInputPlanes, gomoku::kBoardSize, gomoku::kBoardSize},
                 torch::kFloat32);
             float* pStates = states.data_ptr<float>();
-            int64_t totalLegal = 0;
             for (int64_t i = 0; i < B; ++i) {
                 const int gi = latestGis[i];
                 const gomoku::Board& b = boards[gi];
+                const int seat = seatOf(b.toMove());
+                const int sym = cfg.d4Augment
+                                    ? static_cast<int>(rng() % gomoku::kNumSymmetries)
+                                    : 0;
+                latestSyms[i] = sym;
+
+                // Exact Ng-Harada-Russell PBRS: credit the previous turn of
+                // `seat` AFTER the opponent's reply.
+                if (cfg.oracleReward) {
+                    const float curPhi = oraclePotential(b, seat);
+                    const int prevIdx = lastIdx[seat][gi];
+                    if (prevIdx >= 0) {
+                        res.seats[seat][prevIdx].reward +=
+                            (cfg.gamma * curPhi - lastPhi[seat][gi]) * cfg.oracleCoef;
+                    }
+                    lastPhi[seat][gi] = curPhi;
+                }
+
                 trPool[i] = Transition{};
-                trPool[i].gameId = gameIdBase + gi * kSeats + seatOf(b.toMove());
-                gomoku::encodeBoard(b, 0, pStates + i * kObsSize);
+                trPool[i].gameId = gameIdBase + gi * kSeats + seat;
+                gomoku::encodeBoard(b, sym, pStates + i * kObsSize);
                 std::memcpy(trPool[i].obs.data(), pStates + i * kObsSize,
                             sizeof(float) * kObsSize);
-                gatherLegal(b, legalPool[i]);
-                totalLegal += static_cast<int64_t>(legalPool[i].size());
+
+                gatherCandidates(b, tmpLegal);
+                legalSymPool[i].clear();
+                legalSymPool[i].reserve(tmpLegal.size());
+                for (int m : tmpLegal) {
+                    legalSymPool[i].push_back(gomoku::transformPos(m, sym));
+                }
             }
 
             torch::Tensor logits = actor->forward(states);
@@ -358,13 +377,14 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
                 const int gi = latestGis[i];
                 gomoku::Board& b = boards[gi];
                 const int seat = seatOf(b.toMove());
-                auto [chosen, logp] = chooseAction(pLogits + i * gomoku::kCells,
-                                                   legalPool[i], rng);
-                if (chosen < 0) {
+                auto [chosenSym, logp] = chooseAction(pLogits + i * gomoku::kCells,
+                                                      legalSymPool[i], rng);
+                if (chosenSym < 0) {
                     finishGame(gi);
                     continue;
                 }
-                trPool[i].action = chosen;
+                const int realMove = gomoku::inverseTransformPos(chosenSym, latestSyms[i]);
+                trPool[i].action = chosenSym;
                 trPool[i].logp = logp;
                 const float v = pValues[i];
                 trPool[i].value = std::isfinite(v) ? v : 0.0f;
@@ -372,15 +392,8 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
                 res.seats[seat].push_back(trPool[i]);
                 lastIdx[seat][gi] = storedIdx;
 
-                b.play(chosen);
+                b.play(realMove);
                 ++res.stats.moves;
-                if (cfg.oracleReward) {
-                    const auto cur = oracleAdvantage(b);
-                    const float stepR =
-                        static_cast<float>(lastAdv[gi][seat] - cur[seat]) * cfg.oracleCoef;
-                    lastAdv[gi] = cur;
-                    res.seats[seat][storedIdx].reward += stepR;
-                }
                 if (b.isTerminal()) finishGame(gi);
             }
         }
@@ -407,50 +420,88 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
                     torch::kFloat32);
                 float* pStates = states.data_ptr<float>();
                 std::vector<std::vector<int>> opts(subB);
+                std::vector<int> syms(subB, 0);
                 for (int64_t i = 0; i < subB; ++i) {
                     const int gi = histGis[start + i].first;
-                    gomoku::encodeBoard(boards[gi], 0, pStates + i * kObsSize);
-                    gatherLegal(boards[gi], opts[i]);
+                    const int sym = cfg.d4Augment
+                                        ? static_cast<int>(rng() % gomoku::kNumSymmetries)
+                                        : 0;
+                    syms[i] = sym;
+                    gomoku::encodeBoard(boards[gi], sym, pStates + i * kObsSize);
+                    gatherCandidates(boards[gi], tmpLegal);
+                    opts[i].reserve(tmpLegal.size());
+                    for (int m : tmpLegal) opts[i].push_back(gomoku::transformPos(m, sym));
                 }
                 torch::Tensor logits = histActor->forward(states);
                 const float* pLogits = logits.data_ptr<float>();
                 for (int64_t i = 0; i < subB; ++i) {
                     const int gi = histGis[start + i].first;
                     gomoku::Board& b = boards[gi];
-                    auto [chosen, logp] = chooseAction(pLogits + i * gomoku::kCells, opts[i], rng);
+                    auto [chosenSym, logp] =
+                        chooseAction(pLogits + i * gomoku::kCells, opts[i], rng);
                     (void)logp;
-                    if (chosen < 0) {
+                    if (chosenSym < 0) {
                         finishGame(gi);
                         continue;
                     }
-                    b.play(chosen);
+                    b.play(gomoku::inverseTransformPos(chosenSym, syms[i]));
                     ++res.stats.moves;
-                    if (cfg.oracleReward) lastAdv[gi] = oracleAdvantage(b);
                     if (b.isTerminal()) finishGame(gi);
                 }
                 start = end;
             }
         }
 
-        // 3. Optional MCTS search-opponent seats (analogous to PIMC seats).
-        if (cfg.searchOpponentProb > 0.0) {
-            for (int gi = 0; gi < nGames; ++gi) {
+        // 3. Optional MCTS search-opponent seats: batched across all active
+        // search games instead of running one B=1 forward per leaf.
+        if (!searchGis.empty()) {
+            MCTSConfig sc;
+            sc.simulations = std::max(1, cfg.searchOppSims);
+            sc.cPuct = 1.5f;
+            sc.fpuReduction = 0.2f;
+            sc.exactTactics = true;
+            sc.addRootNoise = false;
+            sc.candidateRadius = 2;
+
+            const size_t S = searchGis.size();
+            std::vector<MCTS> trees;
+            trees.reserve(S);
+            for (size_t k = 0; k < S; ++k) {
+                trees.emplace_back(sc);
+                trees.back().reset(boards[searchGis[k]], &rng);
+            }
+            std::vector<SearchLeaf> leaves(S);
+            std::vector<gomoku::Board> toEval;
+            std::vector<PolicyArray> policies;
+            std::vector<float> values;
+            for (int sim = 0; sim < sc.simulations; ++sim) {
+                toEval.clear();
+                for (size_t k = 0; k < S; ++k) {
+                    leaves[k] = trees[k].selectLeaf();
+                    if (leaves[k].needsEval) toEval.push_back(leaves[k].state);
+                }
+                policies.clear();
+                values.clear();
+                if (!toEval.empty()) searchEvaluator.evaluate(toEval, policies, values);
+                size_t e = 0;
+                for (size_t k = 0; k < S; ++k) {
+                    if (leaves[k].needsEval) {
+                        trees[k].applyEvaluation(leaves[k], policies[e], values[e]);
+                        ++e;
+                    } else {
+                        PolicyArray dummy{};
+                        trees[k].applyEvaluation(leaves[k], dummy, 0.0f);
+                    }
+                }
+            }
+            for (size_t k = 0; k < S; ++k) {
+                const int gi = searchGis[k];
                 if (!active[gi]) continue;
-                const int seat = seatOf(boards[gi].toMove());
-                if (gameSeats[gi][seat].type != PLAYER_SEARCH) continue;
                 gomoku::Board& b = boards[gi];
-                MCTSConfig sc;
-                sc.simulations = std::max(1, cfg.searchOppSims);
-                sc.cPuct = 1.5f;
-                sc.addRootNoise = false;
-                sc.candidateRadius = 2;
-                MCTS mcts(sc);
-                mcts.reset(b, &rng);
-                mcts.search(searchEvaluator);
-                int mv = mcts.bestMove();
+                int mv = trees[k].bestMove();
                 if (mv < 0 || !b.isLegal(mv)) {
-                    gatherLegal(b, legalPool[0]);
-                    mv = legalPool[0].empty() ? -1 : legalPool[0].front();
+                    b.legalMoves(tmpLegal);
+                    mv = tmpLegal.empty() ? -1 : tmpLegal.front();
                 }
                 if (mv < 0) {
                     finishGame(gi);
@@ -458,7 +509,6 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
                 }
                 b.play(mv);
                 ++res.stats.moves;
-                if (cfg.oracleReward) lastAdv[gi] = oracleAdvantage(b);
                 if (b.isTerminal()) finishGame(gi);
             }
         }
@@ -472,6 +522,85 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
 }
 
 }  // namespace
+
+ActorCriticEvaluator::ActorCriticEvaluator(torch_nn::Actor& actor, torch_nn::Critic& critic,
+                                           bool d4Average)
+    : actor_(actor), critic_(critic), d4Average_(d4Average) {}
+
+void ActorCriticEvaluator::evaluate(const std::vector<gomoku::Board>& boards,
+                                    std::vector<PolicyArray>& policies,
+                                    std::vector<float>& values) {
+    torch::NoGradGuard no_grad;
+    const int64_t B = static_cast<int64_t>(boards.size());
+    policies.resize(static_cast<size_t>(B));
+    values.resize(static_cast<size_t>(B));
+    if (B == 0) return;
+
+    const auto device = actor_->parameters().empty() ? torch::Device(torch::kCPU)
+                                                     : actor_->parameters().front().device();
+
+    if (!d4Average_) {
+        torch::Tensor states = torch::empty(
+            {B, gomoku::kInputPlanes, gomoku::kBoardSize, gomoku::kBoardSize},
+            torch::kFloat32);
+        float* p = states.data_ptr<float>();
+        for (int64_t i = 0; i < B; ++i) {
+            gomoku::encodeBoard(boards[static_cast<size_t>(i)], 0, p + i * kObsSize);
+        }
+        if (device != torch::kCPU) states = states.to(device);
+        torch::Tensor logits = actor_->forward(states);
+        torch::Tensor vals = critic_->forward(states).squeeze(-1);
+        torch::Tensor probs = torch::softmax(logits, /*dim=*/1).to(torch::kCPU).contiguous();
+        torch::Tensor v = vals.to(torch::kCPU).contiguous();
+        const float* pp = probs.data_ptr<float>();
+        const float* vp = v.data_ptr<float>();
+        for (int64_t i = 0; i < B; ++i) {
+            std::copy(pp + i * gomoku::kCells, pp + (i + 1) * gomoku::kCells,
+                      policies[static_cast<size_t>(i)].begin());
+            const float val = vp[i];
+            values[static_cast<size_t>(i)] =
+                std::isfinite(val) ? std::clamp(val, -1.0f, 1.0f) : 0.0f;
+        }
+        return;
+    }
+
+    // 8-fold D4 symmetry-averaged policy and value evaluation.
+    const int64_t totalB = B * gomoku::kNumSymmetries;
+    torch::Tensor states = torch::empty(
+        {totalB, gomoku::kInputPlanes, gomoku::kBoardSize, gomoku::kBoardSize},
+        torch::kFloat32);
+    float* p = states.data_ptr<float>();
+    for (int64_t i = 0; i < B; ++i) {
+        for (int s = 0; s < gomoku::kNumSymmetries; ++s) {
+            gomoku::encodeBoard(boards[static_cast<size_t>(i)], s,
+                                p + (i * gomoku::kNumSymmetries + s) * kObsSize);
+        }
+    }
+    if (device != torch::kCPU) states = states.to(device);
+    torch::Tensor logits = actor_->forward(states);
+    torch::Tensor vals = critic_->forward(states).squeeze(-1);
+    torch::Tensor probs = torch::softmax(logits, /*dim=*/1).to(torch::kCPU).contiguous();
+    torch::Tensor v = vals.to(torch::kCPU).contiguous();
+    const float* pp = probs.data_ptr<float>();
+    const float* vp = v.data_ptr<float>();
+    const float invSym = 1.0f / static_cast<float>(gomoku::kNumSymmetries);
+    for (int64_t i = 0; i < B; ++i) {
+        PolicyArray& dstP = policies[static_cast<size_t>(i)];
+        dstP.fill(0.0f);
+        float vSum = 0.0f;
+        for (int s = 0; s < gomoku::kNumSymmetries; ++s) {
+            const int64_t rowIdx = i * gomoku::kNumSymmetries + s;
+            const float* rowP = pp + rowIdx * gomoku::kCells;
+            for (int posSym = 0; posSym < gomoku::kCells; ++posSym) {
+                const int orig = gomoku::inverseTransformPos(posSym, s);
+                dstP[static_cast<size_t>(orig)] += rowP[posSym] * invSym;
+            }
+            const float val = vp[rowIdx];
+            if (std::isfinite(val)) vSum += std::clamp(val, -1.0f, 1.0f);
+        }
+        values[static_cast<size_t>(i)] = std::clamp(vSum * invSym, -1.0f, 1.0f);
+    }
+}
 
 void collectRollout(torch_nn::Actor& actor, torch_nn::Critic& critic,
                     const RolloutConfig& cfg, std::array<std::vector<Transition>, 2>& out,
@@ -491,7 +620,7 @@ void collectRollout(torch_nn::Actor& actor, torch_nn::Critic& critic,
     std::vector<WorkerResult> results(threads);
 
     // Persistent worker pool: threads are created once and reused across
-    // updates (same scheme as PerfectDouCPP), instead of spawn/join per update.
+    // updates instead of spawn/join per update.
     struct PoolState {
         std::mutex mu;
         std::condition_variable cv;
@@ -527,7 +656,8 @@ void collectRollout(torch_nn::Actor& actor, torch_nn::Critic& critic,
                     }
                     if (n > 0) {
                         const uint64_t workerSeed =
-                            st->cfg->seed + 0x9e3779b97f4a7c15ULL * static_cast<uint64_t>(index + 1);
+                            st->cfg->seed +
+                            0x9e3779b97f4a7c15ULL * static_cast<uint64_t>(index + 1);
                         runWorker(*st->actor, *st->critic, *st->cfg, n, workerSeed,
                                   (*st->gameIdBases)[index], (*st->results)[index]);
                     }
@@ -585,6 +715,157 @@ void collectRollout(torch_nn::Actor& actor, torch_nn::Critic& critic,
     stats.avgPlies =
         stats.games > 0 ? static_cast<float>(stats.moves) / static_cast<float>(stats.games)
                         : 0.0f;
+}
+
+std::vector<gomoku::Sample> collectMctsSelfPlay(torch_nn::Actor& actor,
+                                                torch_nn::Critic& critic,
+                                                const MctsSelfPlayConfig& cfg,
+                                                MctsSelfPlayStats* stats) {
+    std::vector<gomoku::Sample> allSamples;
+    MctsSelfPlayStats localStats;
+    if (cfg.games <= 0) {
+        if (stats) *stats = localStats;
+        return allSamples;
+    }
+
+    actor->eval();
+    critic->eval();
+    ActorCriticEvaluator evaluator(actor, critic);
+    std::mt19937_64 rng(cfg.seed);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+
+    const int G = cfg.games;
+    localStats.games = G;
+
+    MCTSConfig mcfg;
+    mcfg.simulations = std::max(1, cfg.simulations);
+    mcfg.cPuct = cfg.cPuct;
+    mcfg.fpuReduction = cfg.fpuReduction;
+    mcfg.exactTactics = cfg.exactTactics;
+    mcfg.addRootNoise = true;
+    mcfg.dirichletAlpha = 0.3f;
+    mcfg.dirichletEps = 0.25f;
+    mcfg.candidateRadius = 2;
+
+    std::vector<gomoku::Board> boards(G);
+    std::vector<MCTS> trees;
+    trees.reserve(G);
+    for (int g = 0; g < G; ++g) trees.emplace_back(mcfg);
+
+    struct Pending {
+        std::vector<gomoku::Sample> samples;
+        std::vector<gomoku::Cell> players;
+    };
+    std::vector<Pending> pending(G);
+
+    std::vector<int> active;
+    active.reserve(G);
+    int totalPlies = 0;
+
+    // Mixed random openings (25% empty board, 75% uniform 1..randomOpenPlies).
+    std::vector<int> openCand;
+    std::uniform_int_distribution<int> plyDist(1, std::max(1, cfg.randomOpenPlies));
+    for (int g = 0; g < G; ++g) {
+        if (cfg.randomOpenPlies > 0) {
+            const int openK = (unit(rng) < 0.25) ? 0 : plyDist(rng);
+            for (int k = 0; k < openK && !boards[g].isTerminal(); ++k) {
+                const int mv = randomOpeningMove(boards[g], rng, openCand);
+                if (mv < 0) break;
+                boards[g].play(mv);
+            }
+        }
+        if (boards[g].isTerminal()) {
+            const auto r = boards[g].result();
+            if (r == gomoku::GameResult::BlackWin) ++localStats.blackWins;
+            else if (r == gomoku::GameResult::WhiteWin) ++localStats.whiteWins;
+            else ++localStats.draws;
+            totalPlies += boards[g].moveCount();
+        } else {
+            active.push_back(g);
+        }
+    }
+
+    std::vector<SearchLeaf> leaves;
+    std::vector<gomoku::Board> toEval;
+    std::vector<PolicyArray> policies;
+    std::vector<float> values;
+
+    while (!active.empty()) {
+        for (int g : active) trees[g].reset(boards[g], &rng);
+        leaves.resize(active.size());
+
+        for (int sim = 0; sim < mcfg.simulations; ++sim) {
+            toEval.clear();
+            for (size_t k = 0; k < active.size(); ++k) {
+                leaves[k] = trees[active[k]].selectLeaf();
+                if (leaves[k].needsEval) toEval.push_back(leaves[k].state);
+            }
+            policies.clear();
+            values.clear();
+            if (!toEval.empty()) evaluator.evaluate(toEval, policies, values);
+            size_t e = 0;
+            for (size_t k = 0; k < active.size(); ++k) {
+                const int g = active[k];
+                if (leaves[k].needsEval) {
+                    trees[g].applyEvaluation(leaves[k], policies[e], values[e]);
+                    ++e;
+                } else {
+                    PolicyArray dummy{};
+                    trees[g].applyEvaluation(leaves[k], dummy, 0.0f);
+                }
+            }
+        }
+
+        std::vector<int> nextActive;
+        nextActive.reserve(active.size());
+        for (int g : active) {
+            gomoku::Board& b = boards[g];
+            PolicyArray target = trees[g].rootPolicy(1.0f);
+            double targetSum = 0.0;
+            for (float p : target) targetSum += p;
+            if (targetSum <= 0.0) {
+                gatherCandidates(b, openCand);
+                if (!openCand.empty()) {
+                    const float uni = 1.0f / static_cast<float>(openCand.size());
+                    for (int m : openCand) target[m] = uni;
+                }
+            }
+
+            const float temp = (b.moveCount() < cfg.tempMoves) ? cfg.tempFirst : cfg.tempAfter;
+            const int mv = trees[g].sampleMove(temp, rng);
+            pending[g].samples.push_back(gomoku::makeSample(b, target, 0.0f));
+            pending[g].players.push_back(b.toMove());
+            if (mv >= 0) b.play(mv);
+
+            if (!b.isTerminal() && b.moveCount() < gomoku::kCells) {
+                nextActive.push_back(g);
+                continue;
+            }
+
+            const auto res = b.isTerminal() ? b.result() : gomoku::GameResult::Draw;
+            const auto winner = gomoku::winnerCell(res);
+            for (size_t i = 0; i < pending[g].samples.size(); ++i) {
+                float v = 0.0f;
+                if (winner != gomoku::kEmpty) {
+                    v = (pending[g].players[i] == winner) ? 1.0f : -1.0f;
+                }
+                pending[g].samples[i].value = v;
+            }
+            if (res == gomoku::GameResult::BlackWin) ++localStats.blackWins;
+            else if (res == gomoku::GameResult::WhiteWin) ++localStats.whiteWins;
+            else ++localStats.draws;
+            totalPlies += b.moveCount();
+            localStats.positions += static_cast<int>(pending[g].samples.size());
+            for (auto& s : pending[g].samples) allSamples.push_back(std::move(s));
+            pending[g].samples.clear();
+            pending[g].players.clear();
+        }
+        active.swap(nextActive);
+    }
+
+    localStats.avgPlies = G > 0 ? static_cast<float>(totalPlies) / static_cast<float>(G) : 0.0f;
+    if (stats) *stats = localStats;
+    return allSamples;
 }
 
 }  // namespace algo

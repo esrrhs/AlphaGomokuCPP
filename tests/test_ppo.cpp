@@ -11,6 +11,7 @@
 
 #include "algo/eval_actor.h"
 #include "algo/ppo.h"
+#include "algo/replay.h"
 #include "algo/rollout.h"
 #include "torch_nn/ppo_learner.h"
 #include "torch_nn/ppo_models.h"
@@ -159,5 +160,140 @@ TEST(PPOTest, LearnerUpdateAndActorEval) {
     EXPECT_LE(ev.score, 1.0);
     EXPECT_GT(ev.avgPlies, 0.0);
     std::filesystem::remove_all(tmp);
+}
+
+TEST(PPOTest, GroupNormExactRatioBeforeFirstStepAndCandidateMasking) {
+    torch::set_num_threads(1);
+    const auto cfgModel = tinyConfig();
+    torch_nn::Actor actor(cfgModel);
+    torch_nn::Critic critic(cfgModel);
+    actor->eval();
+    critic->eval();
+
+    // Verify candidate-radius-2 masking on a non-empty board.
+    gomoku::Board b;
+    ASSERT_TRUE(b.play(gomoku::cellIndex(7, 7)));
+    torch::Tensor state = torch::empty(
+        {1, gomoku::kInputPlanes, gomoku::kBoardSize, gomoku::kBoardSize}, torch::kFloat32);
+    gomoku::encodeBoard(b, 0, state.data_ptr<float>());
+    torch::Tensor logits = actor->forward(state);
+    const float* lp = logits.data_ptr<float>();
+    EXPECT_LT(lp[gomoku::cellIndex(7, 7)], -1e8f);   // occupied
+    EXPECT_LT(lp[gomoku::cellIndex(0, 0)], -1e8f);   // far outside radius-2
+    EXPECT_GT(lp[gomoku::cellIndex(7, 8)], -1e5f);   // inside radius-2
+
+    // Collect rollout in eval() mode, then evaluate curLogp in train() mode
+    // before any gradient update: GroupNorm guarantees ratio == 1.0 exactly.
+    algo::RolloutConfig rc;
+    rc.gamesPerUpdate = 4;
+    rc.threads = 1;
+    rc.seed = 42;
+    rc.historicalProb = 0.0f;
+    rc.ruleOpponentProb = 0.0f;
+    rc.d4Augment = true;
+    rc.oracleReward = true;
+    rc.oracleCoef = 0.02f;
+    std::array<std::vector<algo::Transition>, 2> streams;
+    algo::RolloutStats stats;
+    algo::collectRollout(actor, critic, rc, streams, stats);
+
+    std::vector<algo::Transition> all;
+    all.insert(all.end(), streams[0].begin(), streams[0].end());
+    all.insert(all.end(), streams[1].begin(), streams[1].end());
+    ASSERT_GT(all.size(), 0u);
+    auto batch = torch_nn::transitionsToBatch(all, 1.0f, 0.95f, torch::kCPU);
+
+    actor->train();
+    torch::NoGradGuard ng;
+    auto trainLogits = actor->forward(batch.states);
+    auto logProbs = torch::log_softmax(trainLogits, /*dim=*/1);
+    auto curLogp = logProbs.gather(1, batch.actions.unsqueeze(1)).squeeze(1);
+    const float maxDiff = torch::max(torch::abs(curLogp - batch.oldLogp)).item<float>();
+    EXPECT_LT(maxDiff, 1e-4f);
+}
+
+TEST(PPOTest, PbrsOracleTelescopesWithoutRewardHacking) {
+    torch::set_num_threads(1);
+    const auto cfgModel = tinyConfig();
+    torch_nn::Actor actor(cfgModel);
+    torch_nn::Critic critic(cfgModel);
+    actor->eval();
+    critic->eval();
+
+    algo::RolloutConfig rc;
+    rc.gamesPerUpdate = 8;
+    rc.threads = 1;
+    rc.seed = 99;
+    rc.gamma = 1.0f;
+    rc.historicalProb = 0.0f;
+    rc.ruleOpponentProb = 0.0f;
+    rc.randomOpenPlies = 0;  // empty board start -> initial Phi(s_0) == 0
+    rc.oracleReward = true;
+    rc.oracleCoef = 0.1f;
+
+    std::array<std::vector<algo::Transition>, 2> streams;
+    algo::RolloutStats stats;
+    algo::collectRollout(actor, critic, rc, streams, stats);
+
+    // Sum rewards per gameId: with exact PBRS (gamma=1, Phi(terminal)=0),
+    // every seat's total return equals payoff - Phi(s_0)*coef.
+    // Since s_0 has at most 1 stone (Black ply 0 has Phi=0; White ply 1 has
+    // |Phi| <= 1), total reward is strictly bounded within [-1.15, +1.15]
+    // regardless of how many plies the game lasted!
+    std::unordered_map<int, float> totalReward;
+    for (int s = 0; s < 2; ++s) {
+        for (const auto& t : streams[s]) {
+            totalReward[t.gameId] += t.reward;
+        }
+    }
+    ASSERT_FALSE(totalReward.empty());
+    for (const auto& [gid, sumR] : totalReward) {
+        EXPECT_LE(std::fabs(sumR), 1.15f)
+            << "gameId " << gid << " reward sum " << sumR << " indicates non-telescoping leak";
+    }
+}
+
+TEST(PPOTest, MctsSelfPlayAndDistillationAndEvalHelpers) {
+    torch::set_num_threads(1);
+    const auto cfgModel = tinyConfig();
+    torch_nn::Actor actor(cfgModel);
+    torch_nn::Critic critic(cfgModel);
+
+    algo::MctsSelfPlayConfig mcfg;
+    mcfg.games = 2;
+    mcfg.simulations = 8;
+    mcfg.randomOpenPlies = 2;
+    mcfg.seed = 11;
+    algo::MctsSelfPlayStats mstats;
+    auto samples = algo::collectMctsSelfPlay(actor, critic, mcfg, &mstats);
+    EXPECT_EQ(mstats.games, 2);
+    EXPECT_GT(samples.size(), 0u);
+
+    algo::ReplayBuffer replay(1024);
+    replay.add(samples);
+
+    torch_nn::PPOConfig pcfg;
+    torch_nn::PPOLearner learner(actor, critic, pcfg, torch::kCPU);
+    std::mt19937_64 rng(7);
+    const auto ds = learner.distillMcts(replay, rng, /*batchSize=*/16, /*steps=*/2, 1.0f);
+    EXPECT_EQ(ds.steps, 2);
+    EXPECT_TRUE(std::isfinite(ds.policyLoss));
+    EXPECT_TRUE(std::isfinite(ds.valueLoss));
+    EXPECT_GE(ds.policyLoss, 0.0);
+    EXPECT_GE(ds.valueLoss, 0.0);
+
+    // Check D4 greedy and MCTS Actor+Critic move helpers on a mid-game board.
+    gomoku::Board b;
+    ASSERT_TRUE(b.play(gomoku::cellIndex(7, 7)));
+    ASSERT_TRUE(b.play(gomoku::cellIndex(7, 8)));
+    const int d4mv = algo::d4GreedyActorMove(actor, b);
+    EXPECT_TRUE(b.isLegal(d4mv));
+
+    algo::MCTSConfig evalMcts;
+    evalMcts.simulations = 8;
+    evalMcts.exactTactics = true;
+    evalMcts.fpuReduction = 0.2f;
+    const int mctsMv = algo::mctsActorCriticMove(actor, critic, b, evalMcts, rng, false);
+    EXPECT_TRUE(b.isLegal(mctsMv));
 }
 

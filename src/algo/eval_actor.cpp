@@ -10,6 +10,7 @@
 #include <random>
 #include <vector>
 
+#include "algo/rollout.h"
 #include "gomoku/agents.h"
 #include "gomoku/features.h"
 
@@ -62,15 +63,17 @@ int randomOpeningMove(const gomoku::Board& b, std::mt19937_64& rng,
 int argmaxLegal(const float* logits, const gomoku::Board& b) {
     int best = -1;
     float bestVal = -1e30f;
+    int firstLegal = -1;
     for (int pos = 0; pos < gomoku::kCells; ++pos) {
         if (b.at(pos) != gomoku::kEmpty) continue;
+        if (firstLegal < 0) firstLegal = pos;
         const float v = logits[pos];
-        if (v > bestVal) {
+        if (std::isfinite(v) && v > bestVal) {
             bestVal = v;
             best = pos;
         }
     }
-    return best;
+    return best >= 0 ? best : firstLegal;
 }
 
 void pruneSnapshots(const std::string& saveRoot, int maxSnapshots) {
@@ -133,9 +136,55 @@ int greedyActorMove(torch_nn::Actor& actor, const gomoku::Board& board) {
     return argmaxLegal(logits.data_ptr<float>(), board);
 }
 
+int d4GreedyActorMove(torch_nn::Actor& actor, const gomoku::Board& board) {
+    torch::NoGradGuard no_grad;
+    torch::Tensor states = torch::empty(
+        {gomoku::kNumSymmetries, gomoku::kInputPlanes, gomoku::kBoardSize, gomoku::kBoardSize},
+        torch::kFloat32);
+    float* p = states.data_ptr<float>();
+    for (int s = 0; s < gomoku::kNumSymmetries; ++s) {
+        gomoku::encodeBoard(board, s, p + s * gomoku::kInputPlanes * gomoku::kCells);
+    }
+    torch::Tensor probs =
+        torch::softmax(actor->forward(states), /*dim=*/1).to(torch::kCPU).contiguous();
+    const float* pp = probs.data_ptr<float>();
+    std::array<float, gomoku::kCells> avg{};
+    avg.fill(0.0f);
+    for (int s = 0; s < gomoku::kNumSymmetries; ++s) {
+        const float* row = pp + s * gomoku::kCells;
+        for (int posSym = 0; posSym < gomoku::kCells; ++posSym) {
+            const int orig = gomoku::inverseTransformPos(posSym, s);
+            avg[static_cast<size_t>(orig)] += row[posSym];
+        }
+    }
+    return argmaxLegal(avg.data(), board);
+}
+
+int mctsActorCriticMove(torch_nn::Actor& actor, torch_nn::Critic& critic,
+                        const gomoku::Board& board, const MCTSConfig& mctsCfg,
+                        std::mt19937_64& rng, bool d4Average) {
+    if (board.isTerminal()) return -1;
+    actor->eval();
+    critic->eval();
+    ActorCriticEvaluator evaluator(actor, critic, d4Average);
+    MCTS mcts(mctsCfg);
+    mcts.reset(board, &rng);
+    mcts.search(evaluator);
+    int mv = mcts.bestMove();
+    if (mv < 0 || !board.isLegal(mv)) mv = greedyActorMove(actor, board);
+    return mv;
+}
+
 torch_nn::Actor cloneActor(torch_nn::Actor& src) {
     torch_nn::Actor dst(src->config);
     copyActorParameters(src, dst);
+    dst->eval();
+    return dst;
+}
+
+torch_nn::Critic cloneCritic(torch_nn::Critic& src) {
+    torch_nn::Critic dst(src->config);
+    copyCriticParameters(src, dst);
     dst->eval();
     return dst;
 }

@@ -25,6 +25,10 @@ TEST(FeaturesTest, SymmetriesAreBijections) {
         EXPECT_EQ(p, pos);
         // Mirroring twice is the identity.
         EXPECT_EQ(transformPos(transformPos(pos, 4), 4), pos);
+        for (int sym = 0; sym < kNumSymmetries; ++sym) {
+            EXPECT_EQ(inverseTransformPos(transformPos(pos, sym), sym), pos);
+            EXPECT_EQ(transformPos(inverseTransformPos(pos, sym), sym), pos);
+        }
     }
 }
 

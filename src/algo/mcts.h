@@ -35,6 +35,12 @@ struct MCTSConfig {
     // Gomoku candidate filter: it focuses a small simulation budget on
     // locally relevant moves and avoids allocating ~225 children per node.
     int candidateRadius = 2;
+    // First-Play Urgency (FPU) reduction for unvisited children at non-root
+    // nodes (0.0 = standard AlphaZero FPU=0; >0 = KataGo-style parentQ - fpu).
+    float fpuReduction = 0.0f;
+    // Exact 1-ply win / forced 1-ply block pruning during tree expansion
+    // (pure game-theoretic minimax cut, zero heuristic scoring).
+    bool exactTactics = false;
 };
 
 // Two-phase PUCT node returned by selectLeaf(). The two-phase interface lets

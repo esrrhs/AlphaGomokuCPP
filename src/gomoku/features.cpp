@@ -20,6 +20,21 @@ int transformPos(int pos, int sym) {
     return cellIndex(r, c);
 }
 
+int inverseTransformPos(int pos, int sym) {
+    const int s = ((sym % kNumSymmetries) + kNumSymmetries) % kNumSymmetries;
+    int r = rowOf(pos);
+    int c = colOf(pos);
+    const int invRot = (4 - (s % 4)) % 4;
+    for (int i = 0; i < invRot; ++i) {
+        const int nr = c;
+        const int nc = kBoardSize - 1 - r;
+        r = nr;
+        c = nc;
+    }
+    if (s >= 4) c = kBoardSize - 1 - c;  // undo mirror
+    return cellIndex(r, c);
+}
+
 void encodeBoard(const Board& b, int sym, float* out) {
     std::fill(out, out + kInputPlanes * kCells, 0.0f);
     const Cell me = b.toMove();

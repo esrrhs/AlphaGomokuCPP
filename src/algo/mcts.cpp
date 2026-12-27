@@ -5,6 +5,33 @@
 #include <limits>
 
 namespace algo {
+namespace {
+
+bool makesFive(const gomoku::Board& b, int pos, gomoku::Cell player) {
+    const int r0 = gomoku::rowOf(pos);
+    const int c0 = gomoku::colOf(pos);
+    for (int d = 0; d < gomoku::kNumDirs; ++d) {
+        const int dr = gomoku::kDirs[d][0];
+        const int dc = gomoku::kDirs[d][1];
+        int count = 1;
+        for (int s = 1; s <= 4; ++s) {
+            const int r = r0 + dr * s;
+            const int c = c0 + dc * s;
+            if (!gomoku::inBounds(r, c) || b.at(r, c) != player) break;
+            ++count;
+        }
+        for (int s = 1; s <= 4; ++s) {
+            const int r = r0 - dr * s;
+            const int c = c0 - dc * s;
+            if (!gomoku::inBounds(r, c) || b.at(r, c) != player) break;
+            ++count;
+        }
+        if (count >= 5) return true;
+    }
+    return false;
+}
+
+}  // namespace
 
 MCTS::MCTS(const MCTSConfig& cfg) : cfg_(cfg) {}
 
@@ -42,14 +69,24 @@ int MCTS::addNode(int parent, int action, float prior) {
 int MCTS::selectChild(int parentIndex) {
     const Node& parent = nodes_[parentIndex];
     const float sqrtN = std::sqrt(static_cast<float>(std::max(1, parent.visits)));
+    const float parentQ =
+        parent.visits > 0 ? parent.valueSum / static_cast<float>(parent.visits) : 0.0f;
+    // Note: child.valueSum is from the child's side-to-move perspective, so
+    // from the parent's perspective the value is -q. When fpuReduction > 0,
+    // unvisited non-root children start slightly below parentQ instead of 0.0.
+    const float unvisitedNegQ =
+        (cfg_.fpuReduction > 0.0f && parentIndex != 0)
+            ? std::clamp(parentQ - cfg_.fpuReduction, -1.0f, 1.0f)
+            : 0.0f;
     int best = -1;
     float bestScore = -std::numeric_limits<float>::infinity();
     int ties = 0;
     for (int idx : parent.children) {
         const Node& c = nodes_[idx];
-        const float q = c.visits > 0 ? c.valueSum / static_cast<float>(c.visits) : 0.0f;
+        const float negQ =
+            c.visits > 0 ? -(c.valueSum / static_cast<float>(c.visits)) : unvisitedNegQ;
         const float u = cfg_.cPuct * c.prior * sqrtN / (1.0f + static_cast<float>(c.visits));
-        const float score = -q + u;
+        const float score = negQ + u;
         if (score > bestScore + 1e-6f) {
             bestScore = score;
             best = idx;
@@ -120,6 +157,33 @@ void MCTS::applyEvaluation(const SearchLeaf& leaf, const PolicyArray& policy, fl
         return;
     }
 
+    float evalValue = std::clamp(value, -1.0f, 1.0f);
+    if (cfg_.exactTactics && leaf.state.moveCount() >= 7) {
+        const gomoku::Cell me = leaf.state.toMove();
+        const gomoku::Cell opp = gomoku::opponentCell(me);
+        std::vector<int> winMoves;
+        for (int m : moves) {
+            if (makesFive(leaf.state, m, me)) winMoves.push_back(m);
+        }
+        if (!winMoves.empty()) {
+            moves = std::move(winMoves);
+            evalValue = 1.0f;
+        } else {
+            std::vector<int> blockMoves;
+            for (int m : moves) {
+                if (makesFive(leaf.state, m, opp)) blockMoves.push_back(m);
+            }
+            if (!blockMoves.empty()) {
+                if (blockMoves.size() >= 2) {
+                    // Opponent has at least two immediate winning spots
+                    // (open-4 or double-4); side to move cannot stop both.
+                    evalValue = -1.0f;
+                }
+                moves = std::move(blockMoves);
+            }
+        }
+    }
+
     std::vector<float> priors(moves.size(), 0.0f);
     double sum = 0.0;
     for (size_t i = 0; i < moves.size(); ++i) {
@@ -162,7 +226,7 @@ void MCTS::applyEvaluation(const SearchLeaf& leaf, const PolicyArray& policy, fl
     }
     nodes_[leafIndex].children = std::move(children);
 
-    backup(leaf.path, value);
+    backup(leaf.path, evalValue);
 }
 
 void MCTS::backup(const std::vector<int>& path, float value) {

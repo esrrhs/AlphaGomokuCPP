@@ -3,8 +3,10 @@
 #include <torch/torch.h>
 
 #include <memory>
+#include <random>
 #include <string>
 
+#include "algo/replay.h"
 #include "torch_nn/ppo_models.h"
 
 namespace torch_nn {
@@ -12,7 +14,7 @@ namespace torch_nn {
 struct PPOConfig {
     float lr = 3e-4f;
     float clip = 0.2f;
-    float entCoef = 0.03f;
+    float entCoef = 0.01f;
     float vfCoef = 0.5f;
     float maxGradNorm = 0.5f;
     float criticMaxGradNorm = 5.0f;
@@ -39,18 +41,34 @@ struct PPOStats {
     int epochsCompleted = 0;
 };
 
-// PPO actor-critic learner mirroring PerfectPaoCPP/PerfectDouCPP:
-// separate Adam optimizers for Actor and Critic, clipped surrogate policy
-// loss + entropy bonus, clipped critic MSE, gradient clipping, fixed lr/ent
-// with per-epoch KL early stopping.
+struct DistillStats {
+    double policyLoss = 0.0;
+    double valueLoss = 0.0;
+    int steps = 0;
+};
+
+// PPO actor-critic learner with optional MCTS Expert Iteration (ExIt)
+// policy+value distillation:
+// - Separate Adam optimizers for Actor and Critic.
+// - Clipped surrogate policy loss + entropy bonus + clamped log-ratio.
+// - Per-minibatch and per-epoch KL early stopping guard.
+// - Optional supervised distillation from MCTS search replay buffer (with
+//   random D4 symmetry augmentation) to discover deep tactics beyond 1-ply PPO.
 class PPOLearner {
 public:
-    PPOLearner(Actor actor, Critic critic, const PPOConfig& cfg, torch::Device device = torch::kCPU);
+    PPOLearner(Actor actor, Critic critic, const PPOConfig& cfg,
+               torch::Device device = torch::kCPU);
 
     void setLr(float lr);
     void setEntCoef(float entCoef);
 
     PPOStats update(BatchTensors& batch);
+
+    // Runs `steps` gradient steps distilling MCTS (policy, value) targets from
+    // `buffer` into Actor (cross-entropy) and Critic (MSE) with random D4
+    // symmetry augmentation.
+    DistillStats distillMcts(const algo::ReplayBuffer& buffer, std::mt19937_64& rng,
+                             int batchSize, int steps, float weight = 1.0f);
 
     void saveOptimizer(const std::string& path) const;
     void loadOptimizer(const std::string& path);

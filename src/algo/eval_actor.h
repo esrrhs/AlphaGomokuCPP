@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <random>
 #include <string>
 
+#include "algo/mcts.h"
 #include "gomoku/board.h"
 #include "torch_nn/ppo_models.h"
 
@@ -37,7 +39,16 @@ struct ActorEvalResult {
 // Greedy-argmax move from a PPO Actor for one board.
 int greedyActorMove(torch_nn::Actor& actor, const gomoku::Board& board);
 
+// 8-fold D4 symmetry-averaged greedy-argmax move from a PPO Actor.
+int d4GreedyActorMove(torch_nn::Actor& actor, const gomoku::Board& board);
+
+// PUCT MCTS move using trained Actor (priors) + Critic (values).
+int mctsActorCriticMove(torch_nn::Actor& actor, torch_nn::Critic& critic,
+                        const gomoku::Board& board, const MCTSConfig& mctsCfg,
+                        std::mt19937_64& rng, bool d4Average = false);
+
 torch_nn::Actor cloneActor(torch_nn::Actor& src);
+torch_nn::Critic cloneCritic(torch_nn::Critic& src);
 
 ActorEvalResult evaluateActorAgainstGreedy(torch_nn::Actor& actor,
                                             const ActorEvalConfig& cfg);

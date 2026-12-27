@@ -1,6 +1,6 @@
 #!/bin/bash
-# GPU recipe (Linux): PPO Actor-Critic, aligned with the sibling PerfectPaoCPP
-# CUDA recipe (16 rollout threads, 768 games, mb 2048, fixed lr, KL early stop).
+# GPU recipe (Linux): 64x6 GroupNorm + GlobalPool Fully-Conv PPO + MCTS Expert
+# Iteration (ExIt) for scaling to beat both Greedy and external Rapfi.
 set -u
 cd "$(dirname "$0")/.."
 mkdir -p logs
@@ -17,7 +17,7 @@ fi
 
 EXT_EVAL_FLAG=""
 if [ -f .external/rapfi_dist/pbrain-rapfi ]; then
-    EXT_EVAL_FLAG="--external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 --external-engine-dir .external/rapfi_dist"
+    EXT_EVAL_FLAG="--external-eval-every 250 --external-eval-games 30 --external-eval-turn-ms 300 --external-eval-sims 400 --d4-eval --external-engine-dir .external/rapfi_dist"
 fi
 
 mkdir -p "$OUT_DIR"
@@ -25,12 +25,13 @@ echo "[$(date -Is)] launching alphagomoku_train (cuda)"
 nohup ./build/alphagomoku_train \
     --backend cuda --threads 16 --torch-threads 1 \
     --updates 1000000 \
-    --channels 64 --blocks 4 --value-hidden 128 \
-    --games 768 --epochs 2 --mb 2048 --lr 3e-4 \
-    --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
-    --oracle-reward --oracle-coef 0.2 \
+    --channels 64 --blocks 6 --value-hidden 128 \
+    --games 512 --epochs 2 --mb 2048 --lr 3e-4 \
+    --clip 0.2 --ent 0.01 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
+    --oracle-reward --oracle-coef 0.02 \
+    --mcts-games 48 --mcts-sims 128 --mcts-distill-mb 512 --mcts-distill-coef 1.0 \
     --pool-size 16 --archive-size 16 --pool-every 20 \
-    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 \
+    --historical-prob 0.20 --rule-opponent-prob 0.15 --search-opp-prob 0.0 --random-open-plies 4 \
     --out "$OUT_DIR" $RESUME_FLAG \
     --eval-every 50 --eval-games 100 \
     $EXT_EVAL_FLAG \

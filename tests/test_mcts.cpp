@@ -329,3 +329,36 @@ TEST(MCTSTest, ArenaColorSwappedMatches) {
     EXPECT_EQ(vsBlocker.games, 2);
     EXPECT_EQ(vsBlocker.wins + vsBlocker.draws + vsBlocker.losses, 2);
 }
+
+TEST(MCTSTest, ExactTacticsFindsWinAndForcedBlockInMinimalSims) {
+    // 1. Immediate win for Black at (7,2) or (7,7).
+    Board bWin = makeBlackFourInRow();
+    algo::MCTSConfig cfg;
+    cfg.simulations = 4;
+    cfg.exactTactics = true;
+    cfg.fpuReduction = 0.2f;
+    cfg.addRootNoise = false;
+
+    algo::MCTS mcts(cfg);
+    mcts.reset(bWin);
+    UniformEvaluator eval;
+    mcts.search(eval);
+    const int winMove = mcts.bestMove();
+    ASSERT_GE(winMove, 0);
+    Board afterWin = bWin;
+    ASSERT_TRUE(afterWin.play(winMove));
+    EXPECT_EQ(afterWin.result(), GameResult::BlackWin);
+
+    // 2. Forced block: Black has closed-4 at (7,3..7,6) with White blocking (7,2);
+    // White to move MUST play (7,7).
+    Board bBlock;
+    const int seq[] = {cellIndex(7, 3), cellIndex(7, 2), cellIndex(7, 4),
+                       cellIndex(0, 0), cellIndex(7, 5), cellIndex(0, 2),
+                       cellIndex(7, 6)};
+    for (int m : seq) ASSERT_TRUE(bBlock.play(m));
+    ASSERT_EQ(bBlock.toMove(), kWhite);
+    mcts.reset(bBlock);
+    mcts.search(eval);
+    EXPECT_EQ(mcts.numChildrenOfRoot(), 1);
+    EXPECT_EQ(mcts.bestMove(), cellIndex(7, 7));
+}
