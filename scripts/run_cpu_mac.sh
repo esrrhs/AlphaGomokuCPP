@@ -39,7 +39,7 @@ nice -n 10 ./build/alphagomoku_train \
     --clip 0.2 --ent 0.04 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
     --oracle-reward --oracle-coef 0.05 \
     --pool-size 16 --archive-size 16 --pool-every 20 \
-    --historical-prob 0.10 --rule-opponent-prob 0.20 --search-opp-prob 0.0 \
+    --historical-prob 0.10 --rule-opponent-prob 0.30 --search-opp-prob 0.08 --search-opp-sims 32 \
     --out "$OUT_DIR" $RESUME_FLAG \
     --eval-every 50 --eval-games 100 \
     $EXT_EVAL_FLAG \
