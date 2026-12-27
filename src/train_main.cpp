@@ -62,6 +62,7 @@ struct Args {
     int poolEvery = 20;
     float histProb = 0.2f;
     float ruleOppProb = 0.15f;
+    int randomOpenPlies = 4;
     float searchOppProb = 0.0f;
     int searchOppSims = 60;
     uint64_t seed = 1;
@@ -126,6 +127,7 @@ void parseArgs(int argc, char** argv, Args& a) {
     a.histProb = float(std::atof(argValue(argc, argv, "--historical-prob", "0.2")));
     a.ruleOppProb =
         float(std::atof(argValue(argc, argv, "--rule-opponent-prob", "0.15")));
+    a.randomOpenPlies = std::atoi(argValue(argc, argv, "--random-open-plies", "4"));
     a.searchOppProb = float(std::atof(argValue(argc, argv, "--search-opp-prob", "0")));
     a.searchOppSims = std::atoi(argValue(argc, argv, "--search-opp-sims", "60"));
     a.seed = std::strtoull(argValue(argc, argv, "--seed", "1"), nullptr, 10);
@@ -273,6 +275,7 @@ int main(int argc, char** argv) {
               << " league(recent=" << args.poolSize << ",archive=" << args.archiveSize
               << ",every=" << args.poolEvery << ",hist=" << args.histProb
               << ",rule=" << args.ruleOppProb
+              << ",openPlies=" << args.randomOpenPlies
               << ",search=" << args.searchOppProb
               << (args.searchOppProb > 0
                       ? ("(" + std::to_string(args.searchOppSims) + "sims)")
@@ -471,6 +474,7 @@ int main(int argc, char** argv) {
         rc.seed = args.seed + static_cast<uint64_t>(upd) * 7919ULL;
         rc.historicalProb = args.histProb;
         rc.ruleOpponentProb = args.ruleOppProb;
+        rc.randomOpenPlies = args.randomOpenPlies;
         rc.searchOpponentProb = args.searchOppProb;
         rc.searchOppSims = args.searchOppSims;
         rc.historicalPool = histPool.get();
@@ -522,12 +526,13 @@ int main(int argc, char** argv) {
 
         std::printf(
             "upd %4d | wall %.1fs learn %.2fs games %d mb %d ep %d/%d | "
-            "B/W/D %lld/%lld/%lld plies %.1f | pure %d hist %lld rule %lld search %lld | "
-            "lr %.2e ent %.3f vL %.3f kl %.4f cf %.2f pgL %.3f | train_n %zu\n",
+"B/W/D %lld/%lld/%lld plies %.1f | pure %d hist %lld rule %lld search %lld | "
+            "lr %.2e ent %.3f vL %.3f kl %.4f cf %.2f pgL %.3f | train_n %zu",
             upd, wallSecs, learnSecs, rs.games, args.minibatch, ps.epochsCompleted, args.epochs,
             rs.blackWins, rs.whiteWins, rs.draws, rs.avgPlies, rs.pureSelfPlayGames,
             rs.historicalGames, rs.ruleGames, rs.searchGames, args.lr, ps.entropy, ps.vLoss,
             ps.kl, ps.clipFraction, ps.pgLoss, actualSamples);
+        std::printf("\n");
         std::fflush(stdout);
         {
             std::ofstream mf(args.metricsCsv, std::ios::app);

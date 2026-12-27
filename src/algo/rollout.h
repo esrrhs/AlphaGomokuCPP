@@ -60,9 +60,13 @@ struct RolloutConfig {
     uint64_t seed = 1;
     float historicalProb = 0.2f;
     const HistoricalPool* historicalPool = nullptr;
-    float ruleOpponentProb = 0.15f;  // greedy heuristic rule agent seat
-    float searchOpponentProb = 0.0f; // MCTS search opponent seat (PIMC analog)
+    float ruleOpponentProb = 0.15f;      // greedy heuristic rule agent seat
+    float searchOpponentProb = 0.0f;     // MCTS search opponent seat (PIMC analog)
     int searchOppSims = 60;
+    // Random opening plies played from the empty board before the policy takes
+    // over. Keeps training from over-fitting one memorised opening line and
+    // matches the randomised openings used by evaluation.
+    int randomOpenPlies = 4;
     // Perfect-information oracle dense difference reward:
     // distance-to-five(seat) = min empty cells in any unblocked 5-window;
     // adv(seat) = distance(seat) - distance(opponent); acting seat earns

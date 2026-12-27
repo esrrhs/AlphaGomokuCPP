@@ -58,11 +58,11 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
     --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
     --channels 32 --blocks 3 --value-hidden 64 \
-    --games 128 --epochs 1 --mb 512 --lr 3e-4 \
+    --games 256 --epochs 1 --mb 1024 --lr 3e-4 \
     --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
     --oracle-reward --oracle-coef 0.05 \
     --pool-size 16 --archive-size 16 --pool-every 20 \
-    --historical-prob 0.10 --rule-opponent-prob 0.20 --search-opp-prob 0.0 \
+    --historical-prob 0.15 --rule-opponent-prob 0.30 --random-open-plies 4 --search-opp-prob 0.0 \
     --out ckpt_ppo32 \
     --eval-every 50 --eval-games 100 \
     --external-eval-every 500 --external-eval-games 30 --external-eval-turn-ms 300 \

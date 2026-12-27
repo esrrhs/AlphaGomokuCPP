@@ -214,6 +214,10 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
             gameSeats[gi][oppSeat].type = PLAYER_HISTORICAL;
             gameSeats[gi][oppSeat].histRef = ref;
             ++res.stats.historicalGames;
+        } else if (r < ruleEnd) {
+            gameSeats[gi][oppSeat].type = PLAYER_RULE;
+            gameSeats[gi][oppSeat].histRef = HistModelRef{};
+            ++res.stats.ruleGames;
         } else if (r < ruleEnd || cfg.searchOpponentProb <= 0.0) {
             gameSeats[gi][oppSeat].type = PLAYER_RULE;
             gameSeats[gi][oppSeat].histRef = HistModelRef{};
@@ -264,6 +268,27 @@ void runWorker(torch_nn::Actor& actor, torch_nn::Critic& critic, const RolloutCo
             }
         }
     };
+
+    // Random opening plies: played before any seat policy acts, producing no
+    // training samples. Diversifies the positions the policy is trained on.
+    if (cfg.randomOpenPlies > 0) {
+        std::vector<int> openCand;
+        for (int gi = 0; gi < nGames; ++gi) {
+            if (!active[gi]) continue;
+            gomoku::Board& b = boards[gi];
+            for (int k = 0; k < cfg.randomOpenPlies && !b.isTerminal(); ++k) {
+                openCand.clear();
+                b.candidateMoves(openCand, 2);
+                if (openCand.empty()) b.legalMoves(openCand);
+                if (openCand.empty()) break;
+                std::uniform_int_distribution<size_t> pick(0, openCand.size() - 1);
+                b.play(openCand[pick(rng)]);
+                ++res.stats.moves;
+            }
+            if (b.isTerminal()) finishGame(gi);
+            if (cfg.oracleReward) lastAdv[gi] = oracleAdvantage(b);
+        }
+    }
 
     ActorCriticEvaluator searchEvaluator(actor, critic);
 
