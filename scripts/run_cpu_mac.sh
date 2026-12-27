@@ -35,7 +35,7 @@ nice -n 10 ./build/alphagomoku_train \
     --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
     --channels 32 --blocks 3 --value-hidden 64 \
-    --games 256 --epochs 1 --mb 1024 --lr 3e-4 \
+    --games 512 --epochs 2 --mb 2048 --lr 3e-4 \
     --clip 0.2 --ent 0.04 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
     --oracle-reward --oracle-coef 0.05 \
     --pool-size 16 --archive-size 16 --pool-every 20 \

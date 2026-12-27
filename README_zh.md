@@ -58,19 +58,19 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
     --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
     --channels 32 --blocks 3 --value-hidden 64 \
-    --games 256 --epochs 1 --mb 1024 --lr 3e-4 \
+    --games 512 --epochs 2 --mb 2048 --lr 3e-4 \
     --clip 0.2 --ent 0.03 --gamma 1.0 --lambda 0.95 --target-kl 0.03 \
     --oracle-reward --oracle-coef 0.05 \
     --pool-size 16 --archive-size 16 --pool-every 20 \
     --historical-prob 0.15 --rule-opponent-prob 0.30 --random-open-plies 4 --search-opp-prob 0.0 \
     --out ckpt_ppo32 \
-    --eval-every 50 --eval-games 100 \
-    --external-eval-every 500 --external-eval-games 30 --external-eval-turn-ms 300 \
+    --eval-every 25 --eval-games 100 \
+    --external-eval-every 200 --external-eval-games 30 --external-eval-turn-ms 300 \
     --external-engine-dir .external/rapfi_dist --external-engine-exe pbrain-rapfi \
     --snapshot-every 50 --seed 1
 ```
 
-> 本地 CPU 配方说明：早先用 64×4 + `--games 32 --mb 2048` 时每轮只产生约 850 个样本、仅 1 个梯度步（KL≈0.002），网络在 `u4000` 后反而退化且始终赢不了 greedy。现在改成 **32×3** 的小网络换取更大的批量：`--games 256` 每轮约 1.8–2.0 万样本、`--mb 1024` 约 18–20 个梯度步；每局前 4 手随机开局（`--random-open-plies 4`），使训练分布与随机开局评测一致；oracle 差分系数 0.05、历史池 0.15、greedy 规则对手 0.30（防守老师）。greedy 与 Rapfi 只用于周期性外部评估，不参与训练对局。算法与超参（PPO/GAE/联赛/oracle）仍与兄弟项目一致，只改本地训练规模。
+> 本地 CPU 配方说明：早先用 64×4 + `--games 32 --mb 2048` 时每轮只产生约 850 个样本、仅 1 个梯度步（KL≈0.002），网络在 `u4000` 后反而退化且始终赢不了 greedy。现在改成 **32×3** 的小网络换取更大的批量：`--games 512` 每轮约 3.6 万样本、`--mb 2048` × `--epochs 2` 约 36 个梯度步；每局前 4 手随机开局（`--random-open-plies 4`），使训练分布与随机开局评测一致；oracle 差分系数 0.05、历史池 0.15、greedy 规则对手 0.30（防守老师）。greedy 与 Rapfi 只用于周期性外部评估，不参与训练对局。算法与超参（PPO/GAE/联赛/oracle）仍与兄弟项目一致，只改本地训练规模。
 
 CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`（脚本配方参考兄弟项目）；GPU 只加速学习/推理，训练算法与 CPU 完全一致。注意 `--updates` 是最终轮次编号（续训时从 `meta.txt` 的 update + 1 继续）。
 
