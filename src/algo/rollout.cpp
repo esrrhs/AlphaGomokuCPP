@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <random>
 #include <thread>
 #include <utility>
@@ -487,21 +489,82 @@ void collectRollout(torch_nn::Actor& actor, torch_nn::Critic& critic,
     critic->eval();
 
     std::vector<WorkerResult> results(threads);
-    std::vector<std::thread> workers;
-    workers.reserve(threads);
-    int gamesBefore = 0;
-    for (int t = 0; t < threads; ++t) {
-        const int n = split[t];
-        const int gameIdBase = gamesBefore * kSeats;
-        gamesBefore += n;
-        if (n <= 0) continue;
-        const uint64_t workerSeed =
-            cfg.seed + 0x9e3779b97f4a7c15ULL * static_cast<uint64_t>(t + 1);
-        workers.emplace_back([&, t, n, workerSeed, gameIdBase]() {
-            runWorker(actor, critic, cfg, n, workerSeed, gameIdBase, results[t]);
-        });
+
+    // Persistent worker pool: threads are created once and reused across
+    // updates (same scheme as PerfectDouCPP), instead of spawn/join per update.
+    struct PoolState {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::mutex api;
+        int generation = 0;
+        int finished = 0;
+        int active = 0;
+        torch_nn::Actor* actor = nullptr;
+        torch_nn::Critic* critic = nullptr;
+        const RolloutConfig* cfg = nullptr;
+        const std::vector<int>* split = nullptr;
+        const std::vector<int>* gameIdBases = nullptr;
+        std::vector<WorkerResult>* results = nullptr;
+        std::vector<std::thread> threads;
+    };
+    static PoolState* st = new PoolState;
+    const int T = threads;
+    std::lock_guard<std::mutex> apiLock(st->api);
+    {
+        std::lock_guard<std::mutex> lk(st->mu);
+        while (static_cast<int>(st->threads.size()) < T) {
+            const int index = static_cast<int>(st->threads.size());
+            st->threads.emplace_back([index] {
+                int seen = 0;
+                for (;;) {
+                    int n = 0;
+                    int gen = 0;
+                    {
+                        std::unique_lock<std::mutex> lk(st->mu);
+                        st->cv.wait(lk, [&] { return st->generation != seen; });
+                        gen = st->generation;
+                        if (index < st->active) n = (*st->split)[index];
+                    }
+                    if (n > 0) {
+                        const uint64_t workerSeed =
+                            st->cfg->seed + 0x9e3779b97f4a7c15ULL * static_cast<uint64_t>(index + 1);
+                        runWorker(*st->actor, *st->critic, *st->cfg, n, workerSeed,
+                                  (*st->gameIdBases)[index], (*st->results)[index]);
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(st->mu);
+                        if (index < st->active && st->generation == gen) {
+                            if (++st->finished == st->active) st->cv.notify_all();
+                        }
+                        seen = gen;
+                    }
+                }
+            });
+        }
     }
-    for (auto& th : workers) th.join();
+
+    std::vector<int> gameIdBases(threads, 0);
+    {
+        int gamesBefore = 0;
+        for (int t = 0; t < threads; ++t) {
+            gameIdBases[t] = gamesBefore * kSeats;
+            gamesBefore += split[t];
+        }
+    }
+    {
+        std::unique_lock<std::mutex> lk(st->mu);
+        st->actor = &actor;
+        st->critic = &critic;
+        st->cfg = &cfg;
+        st->split = &split;
+        st->gameIdBases = &gameIdBases;
+        st->results = &results;
+        st->finished = 0;
+        st->active = T;
+        ++st->generation;
+        st->cv.notify_all();
+        st->cv.wait(lk, [&] { return st->finished == T; });
+    }
 
     for (int t = 0; t < threads; ++t) {
         const auto& r = results[t];

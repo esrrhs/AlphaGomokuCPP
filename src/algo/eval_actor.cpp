@@ -153,11 +153,17 @@ ActorEvalResult evaluateActorAgainstGreedy(torch_nn::Actor& actor,
     for (int g = 0; g < cfg.games; ++g) {
         EvalGame eg;
         eg.policyColor = (g % 2 == 0) ? gomoku::kBlack : gomoku::kWhite;
-        std::mt19937_64 rng(cfg.seed * 7919ULL + static_cast<uint64_t>(g));
-        for (int k = 0; k < cfg.randomOpenPlies && !eg.board.isTerminal(); ++k) {
-            const int mv = randomOpeningMove(eg.board, rng, openTmp);
-            if (mv < 0) break;
-            eg.board.play(mv);
+        if (g % 2 == 1 && !games.empty()) {
+            // Duplicate matching: replay the exact same opening with the seats
+            // swapped, so colour/first-move advantage cancels inside each pair.
+            eg.board = games[static_cast<size_t>(g - 1)].board;
+        } else {
+            std::mt19937_64 rng(cfg.seed * 7919ULL + static_cast<uint64_t>(g / 2));
+            for (int k = 0; k < cfg.randomOpenPlies && !eg.board.isTerminal(); ++k) {
+                const int mv = randomOpeningMove(eg.board, rng, openTmp);
+                if (mv < 0) break;
+                eg.board.play(mv);
+            }
         }
         games.push_back(eg);
     }
@@ -266,11 +272,16 @@ ActorEvalResult evaluateActorAgainstActor(torch_nn::Actor& actorA,
     for (int g = 0; g < cfg.games; ++g) {
         PairGame pg;
         pg.aColor = (g % 2 == 0) ? gomoku::kBlack : gomoku::kWhite;
-        std::mt19937_64 rng(cfg.seed * 7919ULL + static_cast<uint64_t>(g));
-        for (int k = 0; k < cfg.randomOpenPlies && !pg.board.isTerminal(); ++k) {
-            const int mv = randomOpeningMove(pg.board, rng, openTmp);
-            if (mv < 0) break;
-            pg.board.play(mv);
+        if (g % 2 == 1 && !games.empty()) {
+            // Duplicate matching: identical opening, seats swapped.
+            pg.board = games[static_cast<size_t>(g - 1)].board;
+        } else {
+            std::mt19937_64 rng(cfg.seed * 7919ULL + static_cast<uint64_t>(g / 2));
+            for (int k = 0; k < cfg.randomOpenPlies && !pg.board.isTerminal(); ++k) {
+                const int mv = randomOpeningMove(pg.board, rng, openTmp);
+                if (mv < 0) break;
+                pg.board.play(mv);
+            }
         }
         games.push_back(pg);
     }
