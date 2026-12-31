@@ -48,7 +48,7 @@ def load_metrics(path):
     return [(upd, rows[upd]) for upd in sorted(rows)]
 
 
-def render(path, out, title="AlphaGomokuCPP training curves"):
+def render(path, out, title="PerfectGomokuCPP training curves"):
     rows = load_metrics(path)
     if not rows:
         print(f"warning: no data rows in {path}", file=sys.stderr)
@@ -113,7 +113,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--title", default="AlphaGomokuCPP training curves")
+    ap.add_argument("--title", default="PerfectGomokuCPP training curves")
     ap.add_argument("--watch", type=int, default=0,
                     help="re-render every N seconds until interrupted")
     args = ap.parse_args()

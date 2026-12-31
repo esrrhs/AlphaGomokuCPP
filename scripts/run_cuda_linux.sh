@@ -21,8 +21,8 @@ if [ -f .external/rapfi_dist/pbrain-rapfi ]; then
 fi
 
 mkdir -p "$OUT_DIR"
-echo "[$(date -Is)] launching alphagomoku_train (cuda)"
-nohup ./build/alphagomoku_train \
+echo "[$(date -Is)] launching perfectgomoku_train (cuda)"
+nohup ./build/perfectgomoku_train \
     --backend cuda --threads 16 --torch-threads 1 \
     --updates 1000000 \
     --channels 64 --blocks 6 --value-hidden 128 \

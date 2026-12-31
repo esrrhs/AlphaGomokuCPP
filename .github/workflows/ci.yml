@@ -62,11 +62,11 @@ jobs:
       - name: E2E Training Smoke Test
         shell: bash
         run: |
-          TRAIN_BIN="./build/alphagomoku_train"
-          if [ -f "./build/Release/alphagomoku_train.exe" ]; then
-            TRAIN_BIN="./build/Release/alphagomoku_train.exe"
-          elif [ -f "./build/Release/alphagomoku_train" ]; then
-            TRAIN_BIN="./build/Release/alphagomoku_train"
+          TRAIN_BIN="./build/perfectgomoku_train"
+          if [ -f "./build/Release/perfectgomoku_train.exe" ]; then
+            TRAIN_BIN="./build/Release/perfectgomoku_train.exe"
+          elif [ -f "./build/Release/perfectgomoku_train" ]; then
+            TRAIN_BIN="./build/Release/perfectgomoku_train"
           fi
           $TRAIN_BIN --updates 2 --games 4 --threads 1 --epochs 1 --mb 4 \
             --channels 16 --blocks 1 --value-hidden 16 \
@@ -82,11 +82,11 @@ jobs:
           test -f build/ci_ckpt/eval_snapshots/u1/actor.pt
           test -f build/ci_ckpt/eval_snapshots/u2/actor.pt
 
-          EVAL_BIN="./build/alphagomoku_eval"
-          if [ -f "./build/Release/alphagomoku_eval.exe" ]; then
-            EVAL_BIN="./build/Release/alphagomoku_eval.exe"
-          elif [ -f "./build/Release/alphagomoku_eval" ]; then
-            EVAL_BIN="./build/Release/alphagomoku_eval"
+          EVAL_BIN="./build/perfectgomoku_eval"
+          if [ -f "./build/Release/perfectgomoku_eval.exe" ]; then
+            EVAL_BIN="./build/Release/perfectgomoku_eval.exe"
+          elif [ -f "./build/Release/perfectgomoku_eval" ]; then
+            EVAL_BIN="./build/Release/perfectgomoku_eval"
           fi
           $EVAL_BIN --ckpt build/ci_ckpt --games 2 --opponent greedy --torch-threads 1
           $EVAL_BIN --ckpt build/ci_ckpt --games 2 --opponent ckpt --opp-ckpt build/ci_ckpt \

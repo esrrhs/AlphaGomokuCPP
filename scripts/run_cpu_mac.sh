@@ -30,7 +30,7 @@ if [ -f .external/rapfi_dist/pbrain-rapfi ]; then
     EXT_EVAL_FLAG="--external-eval-every 500 --external-eval-games 30 --external-eval-turn-ms 1000 --external-eval-sims 200 --external-engine-dir .external/rapfi_dist"
 fi
 
-nice -n 10 ./build/alphagomoku_train \
+nice -n 10 ./build/perfectgomoku_train \
     --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
     --channels 32 --blocks 3 --value-hidden 64 \
