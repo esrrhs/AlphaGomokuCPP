@@ -1,4 +1,4 @@
-// PerfectGomokuCPP — Gomoku self-play PPO training entry point.
+// AlphaGomokuCPP — Gomoku self-play PPO training entry point.
 //
 // Algorithm and training details mirror the sibling PerfectPaoCPP project
 // (PerfectDou lineage); only the model and the game differ:
@@ -277,7 +277,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::cout << "PerfectGomokuCPP train (Gomoku PPO actor-critic, aligned with PerfectPaoCPP)\n";
+    std::cout << "AlphaGomokuCPP train (Gomoku PPO actor-critic, aligned with PerfectPaoCPP)\n";
     std::cout << "  Compute Device: " << deviceName << " | torch_threads=" << args.torchThreads
               << "\n";
     std::cout << "  updates=" << args.updates

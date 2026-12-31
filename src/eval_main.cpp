@@ -1,4 +1,4 @@
-// PerfectGomokuCPP — standalone PPO Actor evaluation entry point.
+// AlphaGomokuCPP — standalone PPO Actor evaluation entry point.
 //
 // Loads <ckpt>/actor.pt and evaluates greedy argmax play against:
 //   greedy  built-in window-scoring rule agent
@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
     Args a;
     parseArgs(argc, argv, a);
     if (a.ckpt.empty()) {
-        std::cerr << "usage: perfectgomoku_eval --ckpt <dir> "
+        std::cerr << "usage: alphagomoku_eval --ckpt <dir> "
                      "[--opponent greedy|ckpt|rapfi] [--games N] [--csv path]"
                   << std::endl;
         return 1;
@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
             std::cerr << "eval failed: " << res.error << std::endl;
             return 1;
         }
-        std::cout << "PerfectGomokuCPP eval: ckpt=" << a.ckpt << " vs greedy games="
+        std::cout << "AlphaGomokuCPP eval: ckpt=" << a.ckpt << " vs greedy games="
                   << res.games << " W/D/L=" << res.wins << "/" << res.draws << "/"
                   << res.losses << " score=" << std::fixed << std::setprecision(4) << res.score
                   << " avg_plies=" << std::setprecision(1) << res.avgPlies << std::endl;
@@ -181,7 +181,7 @@ int main(int argc, char** argv) {
             std::cerr << "eval failed: " << res.error << std::endl;
             return 1;
         }
-        std::cout << "PerfectGomokuCPP eval: ckpt=" << a.ckpt << " vs ckpt=" << a.oppCkpt
+        std::cout << "AlphaGomokuCPP eval: ckpt=" << a.ckpt << " vs ckpt=" << a.oppCkpt
                   << " games=" << res.games << " W/D/L=" << res.wins << "/" << res.draws
                   << "/" << res.losses << " score=" << std::fixed << std::setprecision(4)
                   << res.score << " avg_plies=" << std::setprecision(1) << res.avgPlies
@@ -230,7 +230,7 @@ int main(int argc, char** argv) {
         res.score = arena.score;
         res.avgPlies = arena.avgPlies;
         if (!a.csvPath.empty()) algo::appendActorEvalCsv(ecfg, res);
-        std::cout << "PerfectGomokuCPP eval: ckpt=" << a.ckpt << " vs rapfi (sims=" << useSims
+        std::cout << "AlphaGomokuCPP eval: ckpt=" << a.ckpt << " vs rapfi (sims=" << useSims
                   << ") games=" << res.games << " W/D/L=" << res.wins << "/" << res.draws << "/"
                   << res.losses << " score=" << std::fixed << std::setprecision(4) << res.score
                   << " avg_plies=" << std::setprecision(1) << res.avgPlies << std::endl;

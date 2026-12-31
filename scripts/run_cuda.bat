@@ -5,8 +5,8 @@ if not exist ckpt_ppo mkdir ckpt_ppo
 set RESUME_FLAG=
 if exist ckpt_ppo\meta.txt set RESUME_FLAG=--resume ckpt_ppo
 
-echo Launching PerfectGomokuCPP PPO + MCTS ExIt training on CUDA
-start "" /B build\perfectgomoku_train.exe ^
+echo Launching AlphaGomokuCPP PPO + MCTS ExIt training on CUDA
+start "" /B build\alphagomoku_train.exe ^
     --backend cuda --threads 16 --torch-threads 1 ^
     --updates 1000000 ^
     --channels 64 --blocks 6 --value-hidden 128 ^

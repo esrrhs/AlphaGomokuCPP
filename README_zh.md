@@ -1,6 +1,6 @@
-# PerfectGomokuCPP
+# AlphaGomokuCPP
 
-[![CI](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml)
+[![CI](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](CMakeLists.txt)
 [![LibTorch](https://img.shields.io/badge/LibTorch-PyTorch%20C%2B%2B-EE4C2C.svg)](https://pytorch.org/cppdocs/)
@@ -10,7 +10,7 @@
 
 [English README](README.md)
 
-> 状态：`PPO Actor-Critic + 历史对手池联赛 + 完美信息 oracle 差分奖励 + 低频外部 Rapfi 评估`。旧的 AlphaZero MCTS 自对弈代码保留在库中（`model.h/trainer.h/selfplay.h/arena.h`，也是可选 MCTS 搜索对手的基础），但主训练入口 `perfectgomoku_train` 已完全切换为 PPO。
+> 状态：`PPO Actor-Critic + 历史对手池联赛 + 完美信息 oracle 差分奖励 + 低频外部 Rapfi 评估`。旧的 AlphaZero MCTS 自对弈代码保留在库中（`model.h/trainer.h/selfplay.h/arena.h`，也是可选 MCTS 搜索对手的基础），但主训练入口 `alphagomoku_train` 已完全切换为 PPO。
 
 ## 功能特性
 
@@ -54,7 +54,7 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
 ## 训练
 
 ```bash
-./build/perfectgomoku_train \
+./build/alphagomoku_train \
     --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
     --channels 32 --blocks 3 --value-hidden 64 \
@@ -70,7 +70,7 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
     --snapshot-every 50 --seed 1
 ```
 
-> 本地 CPU 配方说明：早先用 64×4 + `--games 32 --mb 2048` 时每轮只产生约 850 个样本、仅 1 个梯度步（KL≈0.002），网络在 `u4000` 后反而退化且始终赢不了 greedy。现在改成 **32×3** 的小网络换取更大的批量：`--games 512` 每轮约 3.6 万样本、`--mb 2048` × `--epochs 2` 约 36 个梯度步；每局前 4 手随机开局（`--random-open-plies 4`），使训练分布与随机开局评测一致；oracle 差分系数 0.05、历史池 0.15、greedy 规则对手 0.30（防守老师）。greedy 与 Rapfi 只用于周期性外部评估，不参与训练对局。算法与超参（PPO/GAE/联赛/oracle）保持不变，只改本地训练规模。
+> 本地 CPU 配方说明：早先用 64×4 + `--games 32 --mb 2048` 时每轮只产生约 850 个样本、仅 1 个梯度步（KL≈0.002），网络在 `u4000` 后反而退化且始终赢不了 greedy。现在改成 **32×3** 的小网络换取更大的批量：`--games 512` 每轮约 3.6 万样本、`--mb 2048` × `--epochs 2` 约 36 个梯度步；每局前 4 手随机开局（`--random-open-plies 4`），使训练分布与随机开局评测一致；oracle 差分系数 0.05、历史池 0.15、greedy 规则对手 0.30（防守老师）。greedy 与 Rapfi 只用于周期性外部评估，不参与训练对局。PPO/GAE/联赛/oracle 超参不变，只调整本地训练规模。
 
 CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`；GPU 只加速学习/推理，训练算法与 CPU 完全一致。注意 `--updates` 是最终轮次编号（续训时从 `meta.txt` 的 update + 1 继续）。
 
@@ -80,14 +80,14 @@ CUDA 机器上可换成 `--backend cuda --threads 16 --games 768 --mb 2048`；GP
 
 ```bash
 # 对规则 Agent（贪心 argmax，无 MCTS）
-./build/perfectgomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy
 # 对另一检查点
-./build/perfectgomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent ckpt --opp-ckpt other_ckpt
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent ckpt --opp-ckpt other_ckpt
 # 对外部 Rapfi（需安装于 .external/rapfi_dist/）
-./build/perfectgomoku_eval --ckpt ckpt_ppo64 --games 30 --opponent rapfi \
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 30 --opponent rapfi \
     --engine-dir .external/rapfi_dist --turn-ms 300
 # 追加到 CSV（格式与自动评测一致）
-./build/perfectgomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy \
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy \
     --csv ckpt_ppo64/eval_manual.csv --update 999
 ```
 

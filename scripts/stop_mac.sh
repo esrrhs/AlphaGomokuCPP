@@ -6,5 +6,5 @@ if [ -f ckpt_gomoku/train.pid ]; then
     kill "$(cat ckpt_gomoku/train.pid)" 2>/dev/null || true
     rm -f ckpt_gomoku/train.pid
 fi
-pkill -f "build/perfectgomoku_train" || true
+pkill -f "build/alphagomoku_train" || true
 echo "stopped"

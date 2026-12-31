@@ -1,6 +1,6 @@
-# PerfectGomokuCPP
+# AlphaGomokuCPP
 
-[![CI](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/PerfectGomokuCPP/actions/workflows/ci.yml)
+[![CI](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/esrrhs/AlphaGomokuCPP/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](CMakeLists.txt)
 [![LibTorch](https://img.shields.io/badge/LibTorch-PyTorch%20C%2B%2B-EE4C2C.svg)](https://pytorch.org/cppdocs/)
@@ -10,7 +10,7 @@ A pure C++20 + LibTorch 15×15 freestyle Gomoku AI trained with on-policy PPO Ac
 
 [中文 README](README_zh.md)
 
-> Status: `PPO Actor-Critic + hierarchical historical-opponent league + perfect-information oracle difference reward + low-frequency external Rapfi evaluation`. The old AlphaZero MCTS training code remains in the library (`model.h/trainer.h/selfplay.h/arena.h`, also reused by the optional MCTS search opponent), but the main trainer `perfectgomoku_train` is now fully PPO.
+> Status: `PPO Actor-Critic + hierarchical historical-opponent league + perfect-information oracle difference reward + low-frequency external Rapfi evaluation`. The old AlphaZero MCTS training code remains in the library (`model.h/trainer.h/selfplay.h/arena.h`, also reused by the optional MCTS search opponent), but the main trainer `alphagomoku_train` is now fully PPO.
 
 ## Features
 
@@ -54,7 +54,7 @@ export LD_LIBRARY_PATH=$(python3 -c "import os,torch;print(os.path.join(os.path.
 ## Training
 
 ```bash
-./build/perfectgomoku_train \
+./build/alphagomoku_train \
     --backend cpu --threads 2 --torch-threads 2 \
     --updates 1000000 \
     --channels 32 --blocks 3 --value-hidden 64 \
@@ -78,14 +78,14 @@ On CUDA raise `--backend cuda --threads 16 --games 768 --mb 2048` (sibling recip
 
 ```bash
 # vs greedy rule agent (greedy argmax, no MCTS)
-./build/perfectgomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy
 # vs another checkpoint
-./build/perfectgomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent ckpt --opp-ckpt other_ckpt
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent ckpt --opp-ckpt other_ckpt
 # vs external Rapfi (installed under .external/rapfi_dist/)
-./build/perfectgomoku_eval --ckpt ckpt_ppo64 --games 30 --opponent rapfi \
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 30 --opponent rapfi \
     --engine-dir .external/rapfi_dist --turn-ms 300
 # append to a CSV
-./build/perfectgomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy \
+./build/alphagomoku_eval --ckpt ckpt_ppo64 --games 100 --opponent greedy \
     --csv ckpt_ppo64/eval_manual.csv --update 999
 ```
 
