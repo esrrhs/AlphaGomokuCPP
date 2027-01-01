@@ -19,7 +19,7 @@ cmake-build-*/
 
 # Training outputs
 ckpt*/
-checkpoints/
+checkpoints/*
 *.pt
 *.log
 *.pid
@@ -33,3 +33,7 @@ __pycache__/
 .idea/
 .vscode/
 .DS_Store
+
+# Committed checkpoints kept on purpose for cross-machine resume
+!checkpoints/*/
+!checkpoints/*/**
